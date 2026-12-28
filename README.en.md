@@ -100,7 +100,8 @@ om-mypy sale_note -- --strict
 ```
 
 The first run takes longer: mypy reads Odoo and the dependencies of the modules. Later it takes them from the cache in
-`.mypy_cache`; when nothing has changed, the answer comes in less than a second.
+`.mypy_cache`; when nothing has changed, the answer comes in about a second. Measurements:
+[docs/performance.en.md](docs/performance.en.md).
 
 ### Editors
 

@@ -279,9 +279,11 @@ dependencies = [
 
 [[package]]
 name = "om_struct"
-version = "0.3.3"
-source = "git+https://github.com/TesaLazarenko/om_struct.git?tag=v0.3.3#eb0ad998e77c04bccc12d320a29b1c09b93138f4"
+version = "0.3.4"
+source = "git+https://github.com/TesaLazarenko/om_struct.git?tag=v0.3.4#f46614c922036b5d463447e333fb03b05589f8cb"
 dependencies = [
+ "hashbrown",
+ "memchr",
  "ruff_python_ast",
  "ruff_python_parser",
  "ruff_text_size",
