@@ -1,0 +1,392 @@
+# Copyright 2026 Taras Shabaranskyi
+# SPDX-License-Identifier: Apache-2.0
+
+"""Classes of models, built the way Odoo builds them."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+
+from mypy.errorcodes import ATTR_DEFINED, ErrorCode
+from mypy.nodes import (
+    ARG_POS,
+    GDEF,
+    Argument,
+    AssignmentStmt,
+    Block,
+    CallExpr,
+    ClassDef,
+    Context,
+    Decorator,
+    Expression,
+    ForStmt,
+    FuncDef,
+    IfStmt,
+    ListExpr,
+    Lvalue,
+    MemberExpr,
+    MypyFile,
+    NameExpr,
+    RefExpr,
+    StrExpr,
+    SymbolTableNode,
+    TryStmt,
+    TupleExpr,
+    TypeInfo,
+    TypeVarExpr,
+    Var,
+    WhileStmt,
+    WithStmt,
+)
+from mypy.plugin import AnalyzeTypeContext, ClassDefContext, SemanticAnalyzerPluginInterface
+from mypy.plugins.common import add_method_to_class
+from mypy.semanal import SemanticAnalyzer
+from mypy.typeanal import TypeAnalyser
+from mypy.types import AnyType, CallableType, Instance, NoneType, Type, TypeList, TypeOfAny, UnboundType
+
+from om_mypy.types import BASES, Types, add_fields, add_variable, any_type, merge
+
+CODES = {
+    name: ErrorCode(name, description, "Odoo")
+    for name, description in {
+        "odoo-model": "Name of a model that does not exist",
+        "odoo-depends": "Model of a module that is not among the dependencies",
+        "odoo-field": "Name of a field that does not exist",
+        "odoo-method": "Name of a method that does not exist",
+        "odoo-domain": "Term of a domain that cannot work",
+        "odoo-value": "Value that a field does not take",
+    }.items()
+}
+
+# Names that the plugin adds to the module of the decorators.
+VARIABLE = "_OmMypyMethod"
+CALLABLE = "_OmMypyCallable"
+
+# Attributes of every model that a model may compute in a property: Odoo only reads them.
+COMPUTED = ("_order", "_rec_names_search", "_table_query")
+
+
+def set_bases(types: Types, ctx: ClassDefContext) -> None:
+    """Puts the classes that Odoo puts under this one into its MRO."""
+    info = ctx.cls.info
+    answer = types.core.bases(info.fullname)
+    if answer is None:
+        return
+    _add_field_classes(types, ctx.api)
+    found = [_info(ctx.api, name) for name in answer.classes if name != info.fullname]
+    infos = [one for one in found if one]
+    if len(infos) != len(found) and not ctx.api.final_iteration:
+        ctx.api.defer()
+        return
+    info.mro = merge(info, infos, info.mro[1:])
+    info.fallback_to_any = any(one.fallback_to_any for one in info.mro)
+    types.use(ctx.api.cur_mod_id, info.mro)
+
+
+def _add_field_classes(types: Types, api: SemanticAnalyzerPluginInterface) -> None:
+    """Modules add classes of their own to `odoo.fields` at run time."""
+    tree = api.modules.get("odoo.fields")
+    for name in types.core.field_classes() if tree else ():
+        if tree and name not in tree.names:
+            variable = Var(name, any_type())
+            variable._fullname = f"odoo.fields.{name}"
+            variable.is_ready = True
+            tree.names[name] = SymbolTableNode(GDEF, variable, plugin_generated=True)
+
+
+def _info(api: SemanticAnalyzerPluginInterface, name: str) -> TypeInfo | None:
+    found = api.lookup_fully_qualified_or_none(name)
+    node = found.node if found else None
+    return node if isinstance(node, TypeInfo) and node.mro else None
+
+
+def set_members(types: Types, ctx: ClassDefContext) -> None:
+    """Declares the fields and checks the names that the class writes as texts."""
+    info = ctx.cls.info
+    if types.model_of(info.fullname) is None:
+        return
+    base = next((one for one in info.mro if one.fullname in BASES), None)
+    fields = set(types.core.class_fields(info.fullname))
+    fields |= {name for name in replaceable(ctx.cls) if name in info.names}
+    typed = set()
+    for name, symbol in info.names.items():
+        node = symbol.node
+        if not isinstance(node, Var) or (node.type is not None and not node.is_inferred):
+            continue
+        if name in fields or (name.startswith("_") and base and name in base.names):
+            declared = base.names[name].node if base and name in base.names else None
+            is_known = isinstance(declared, Var) and not declared.is_inferred and name not in fields
+            known = declared.type if isinstance(declared, Var) and is_known else None
+            if isinstance(known, Instance) and known.type.name == "frozendict":
+                known = None  # `_inherits = {…}` is a plain dict that Odoo freezes.
+            node.type = known or any_type()
+            node.is_inferred = False
+            node.is_ready = True
+            typed.add(node)
+    for statement in ctx.cls.defs.body:
+        if isinstance(statement, AssignmentStmt):
+            for target in statement.lvalues:
+                if isinstance(target, NameExpr) and target.node in typed:
+                    target.is_inferred_def = False
+    answer = types.core.bases(info.fullname)
+    if answer:
+        add_fields(info, answer.extra)
+    api = ctx.api
+    assert isinstance(api, SemanticAnalyzer)
+    unknown = declare_assigned(ctx.cls)
+    if api.errors.file in api.errors.ignored_files:
+        return
+    module = types.viewer(info.fullname)
+    model = types.model_of(info.fullname) or ""
+    for target in unknown:
+        error = types.core.attribute_error(module, model, target.name, api.errors.file)
+        if error:
+            api.fail(error, target, serious=True, code=ATTR_DEFINED)
+    for finding in types.core.check_class(info.fullname):
+        place = Context(finding.line, finding.column)
+        api.fail(finding.message, place, serious=True, code=CODES[finding.code])
+
+
+def replaceable(cls: ClassDef) -> set[str]:
+    """Names that a class sets to an empty value or to an object of the database, both of which
+    other classes of the model replace with something else."""
+    found = set()
+    for statement in cls.defs.body:
+        if isinstance(statement, AssignmentStmt) and _is_replaceable(statement.rvalue):
+            found |= {one.name for one in statement.lvalues if isinstance(one, NameExpr)}
+    return found
+
+
+def _is_replaceable(value: Expression) -> bool:
+    if isinstance(value, CallExpr):
+        maker = value.callee
+        name = maker.name if isinstance(maker, (NameExpr, MemberExpr)) else ""
+        return name in ("Constraint", "Index", "UniqueIndex")
+    return is_empty(value)
+
+
+def is_empty(value: Expression) -> bool:
+    return isinstance(value, NameExpr) and value.name in ("False", "None")
+
+
+def declare_assigned(cls: ClassDef) -> list[MemberExpr]:
+    """Records take values only for the names that their classes have, so an assignment does not
+    declare an attribute as mypy thinks; gives the assignments to other names."""
+    slots = _slots(cls)
+    for name in slots:
+        add_variable(cls.info, name, any_type())
+    found = []
+    for statement in cls.defs.body:
+        function = statement.func if isinstance(statement, Decorator) else statement
+        if not isinstance(function, FuncDef) or function.is_static or not function.arguments:
+            continue
+        first = function.arguments[0].variable.name
+        for assignment in _assignments(function.body):
+            for target in _attributes(assignment.lvalues, first):
+                if cls.info.get(target.name) is None and target.name not in slots:
+                    found.append(target)
+    for target in found:
+        if target.name not in cls.info.names:
+            add_variable(cls.info, target.name, any_type())
+    return found
+
+
+def _slots(cls: ClassDef) -> list[str]:
+    """The names in `__slots__` that a class adds."""
+    for statement in cls.defs.body:
+        if isinstance(statement, AssignmentStmt) and isinstance(statement.lvalues[0], NameExpr):
+            value = statement.rvalue
+            if statement.lvalues[0].name == "__slots__" and isinstance(
+                value, (TupleExpr, ListExpr)
+            ):
+                return [one.value for one in value.items if isinstance(one, StrExpr)]
+    return []
+
+
+def prepare(types: Types, ctx: ClassDefContext) -> None:
+    """Reads a class that is not a model the way that its authors mean it.
+
+    An empty value of the class is a place for values of its subclasses and objects. What class
+    methods assign is an attribute, as mypy thinks of `self`: tests of Odoo keep their records in
+    `cls.partner = …`.
+    """
+    _report_unloaded(ctx)
+    for statement in ctx.cls.defs.body:
+        if isinstance(statement, AssignmentStmt):
+            if statement.type is None and is_empty(statement.rvalue):
+                statement.type = statement.unanalyzed_type = any_type()
+        elif isinstance(statement, Decorator) and statement.func.arguments:
+            names = {one.name for one in statement.original_decorators if isinstance(one, NameExpr)}
+            if "classmethod" in names:
+                owner = statement.func.arguments[0].variable
+                owner.is_self = True
+                if _sets_environment(statement.func, owner.name) and not ctx.cls.info.get("env"):
+                    add_variable(ctx.cls.info, "env", types.named("Environment"))
+
+
+def _report_unloaded(ctx: ClassDefContext) -> None:
+    """Tells why a class that looks like a model is none: Python never runs its file."""
+    parts = ctx.cls.info.module_name.split(".")
+    bases = [one.fullname for one in ctx.cls.base_type_exprs if isinstance(one, RefExpr)]
+    names = [
+        statement.rvalue
+        for statement in ctx.cls.defs.body
+        if isinstance(statement, AssignmentStmt)
+        for target in statement.lvalues
+        if isinstance(target, NameExpr) and target.name in ("_name", "_inherit")
+    ]
+    is_model = any(map(is_base, bases)) and names
+    is_computed = not all(isinstance(one, (StrExpr, ListExpr, TupleExpr)) for one in names)
+    if is_model and not is_computed and "tests" not in parts:
+        text = f'Odoo does not load the class "{ctx.cls.name}": the module does not import its file'
+        ctx.api.fail(text, ctx.cls, code=CODES["odoo-model"])
+
+
+def is_base(name: str) -> bool:
+    """Whether the name is a class of the ORM for models."""
+    return name.startswith(("odoo.models.", "odoo.orm.")) and name.endswith("Model")
+
+
+def _sets_environment(function: FuncDef, owner: str) -> bool:
+    """Whether a mixin of tests has `cls.env = cls.env(…)`, which does not tell its type."""
+    return any(
+        target.name == "env"
+        for assignment in _assignments(function.body)
+        for target in _attributes(assignment.lvalues, owner)
+    )
+
+
+def _attributes(targets: list[Lvalue], owner: str) -> Iterator[MemberExpr]:
+    """The assigned attributes of one name."""
+    for target in targets:
+        if isinstance(target, (TupleExpr, ListExpr)):
+            yield from _attributes(target.items, owner)
+        elif isinstance(target, MemberExpr) and isinstance(target.expr, NameExpr):
+            if target.expr.name == owner:
+                yield target
+
+
+def _assignments(block: Block | None) -> Iterator[AssignmentStmt]:
+    """The assignments in a block, in their order."""
+    for statement in block.body if block else []:
+        if isinstance(statement, AssignmentStmt):
+            yield statement
+        elif isinstance(statement, IfStmt):
+            for part in (*statement.body, statement.else_body):
+                yield from _assignments(part)
+        elif isinstance(statement, (ForStmt, WhileStmt)):
+            yield from _assignments(statement.body)
+            yield from _assignments(statement.else_body)
+        elif isinstance(statement, WithStmt):
+            yield from _assignments(statement.body)
+        elif isinstance(statement, TryStmt):
+            for part in (
+                statement.body,
+                *statement.handlers,
+                statement.else_body,
+                statement.finally_body,
+            ):
+                yield from _assignments(part)
+
+
+def add_attributes(types: Types, ctx: ClassDefContext) -> None:
+    """Declares what Odoo sets on a class of its own in ways that mypy does not see."""
+    info = ctx.cls.info
+    type_decorators(types, ctx.api)
+    for name, kind in types.core.attributes(info.fullname):
+        if name in info.names:
+            continue
+        value = types.named(kind)
+        if kind != "any" and isinstance(value, AnyType) and not ctx.api.final_iteration:
+            ctx.api.defer()
+        else:
+            add_variable(info, name, value)
+    if info.name == "Request":
+        open_class(ctx)  # `request.website`, `request.cart`
+        assert isinstance(ctx.api, SemanticAnalyzer)
+        for statement in ctx.api.modules[info.module_name].defs:
+            if isinstance(statement, AssignmentStmt) and not statement.type:
+                _set_type(statement, ("request",), Instance(info, []))
+
+
+def open_base_model(ctx: ClassDefContext) -> None:
+    """Makes mypy ask the plugin about names that a class of a model lacks: classes that are
+    loaded later may have them."""
+    if ctx.cls.fullname in BASES:
+        open_class(ctx)
+        for statement in ctx.cls.defs.body:
+            if isinstance(statement, AssignmentStmt):
+                _set_type(statement, COMPUTED, any_type())
+
+
+def _set_type(statement: AssignmentStmt, names: tuple[str, ...], kind: Type) -> None:
+    """Gives variables a type in place of the one that mypy would infer."""
+    for target in statement.lvalues:
+        if isinstance(target, NameExpr) and target.name in names and isinstance(target.node, Var):
+            target.node.type = kind
+            target.node.is_inferred = False
+            target.node.is_ready = True
+            target.is_inferred_def = False
+
+
+def open_class(ctx: ClassDefContext) -> None:
+    """Allows any attribute."""
+    if "__getattr__" in ctx.cls.info.names:
+        return
+    text = ctx.api.named_type("builtins.str")
+    name = Argument(Var("name", text), text, None, ARG_POS)
+    value = Argument(Var("value", any_type()), any_type(), None, ARG_POS)
+    add_method_to_class(ctx.api, ctx.cls, "__getattr__", [name], any_type())
+    if ctx.cls.fullname not in BASES:
+        nothing = NoneType()
+        add_method_to_class(ctx.api, ctx.cls, "__setattr__", [name, value], nothing)
+
+
+def type_decorators(types: Types, api: SemanticAnalyzerPluginInterface) -> None:
+    """Odoo 17 and 18 leave decorators without types, which would hide the methods under them.
+
+    Annotates them before mypy reads the functions, as if the source had `method: T) -> T`.
+    """
+    plain, makers = types.core.decorators()
+    tree = api.modules.get(api.cur_mod_id)
+    if tree is None:
+        return
+    for name in (*plain, *makers):
+        found = tree.names.get(name)
+        function = found.node if found else None
+        if not isinstance(function, FuncDef) or function.type is not None:
+            continue
+        variable = _type_variable(api, tree)
+        fallback = api.named_type("builtins.function")
+        same = CallableType([variable], [ARG_POS], [None], variable, fallback)
+        kind = same
+        if name in makers:
+            count = len(function.arg_kinds)
+            any_types: list[Type] = [any_type()] * count
+            # Written as in a source, so that the variable belongs to the decorator, not to its maker.
+            made = UnboundType(CALLABLE, [TypeList([variable]), variable])
+            kind = CallableType(any_types, function.arg_kinds, function.arg_names, made, fallback)
+        function.type = kind
+        function.unanalyzed_type = kind
+
+
+def _type_variable(api: SemanticAnalyzerPluginInterface, tree: MypyFile) -> UnboundType:
+    if VARIABLE not in tree.names:
+        top = api.named_type("builtins.object")
+        variable = TypeVarExpr(VARIABLE, f"{tree.fullname}.{VARIABLE}", [], top, any_type())
+        tree.names[VARIABLE] = SymbolTableNode(GDEF, variable, plugin_generated=True)
+        known = api.lookup_fully_qualified("typing.Callable")
+        tree.names[CALLABLE] = SymbolTableNode(GDEF, known.node, plugin_generated=True)
+    return UnboundType(VARIABLE)
+
+
+def annotation(types: Types, ctx: AnalyzeTypeContext) -> Type:
+    """`product_id: fields.Many2one` in a named tuple stands for the value of such a field."""
+    assert isinstance(ctx.api, TypeAnalyser) and isinstance(ctx.api.api, SemanticAnalyzer)
+    if ctx.api.api.type is None and not ctx.api.api.is_func_scope():
+        return any_type()
+    types.is_analyzing = True
+    try:
+        return ctx.api.analyze_type(ctx.type)
+    finally:
+        types.is_analyzing = False

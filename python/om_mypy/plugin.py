@@ -3,11 +3,186 @@
 
 """The entry point of mypy: `plugins = ["om_mypy.plugin"]`."""
 
-from mypy.plugin import Plugin
+from __future__ import annotations
+
+from collections.abc import Callable
+from functools import partial
+
+from mypy.nodes import Import, ImportAll, ImportFrom, MypyFile
+from mypy.options import Options
+from mypy.plugin import (
+    AnalyzeTypeContext,
+    AttributeContext,
+    ClassDefContext,
+    FunctionContext,
+    FunctionSigContext,
+    MethodContext,
+    MethodSigContext,
+    Plugin,
+    ReportConfigContext,
+)
+from mypy.types import FunctionLike, Type
+
+from om_mypy import classes, methods
+from om_mypy._native import Core, __version__
+from om_mypy.config import ConfigError, find
+from om_mypy.types import BASES, ENVIRONMENTS, Types
+
+PRI_LOW = 20
+CONVERSIONS = ("from_string", "to_date", "to_datetime", "to_string")
+ROUTES = ("odoo.http.route", "odoo.http.routing_map.route")
+# Classes that give attributes by names that only running code knows.
+OPEN = (
+    "odoo.http.HTTPRequest",
+    "odoo.http._facade.HTTPRequest",
+    "odoo.orm.query.TableSQL",
+    "odoo.tools.safe_eval.wrap_module",
+)
+FIELDS = ("odoo.fields", "odoo.orm.fields")
 
 
 class OdooPlugin(Plugin):
-    """Passes the questions of mypy to the core. It answers nothing yet."""
+    """Passes the questions of mypy to the core."""
+
+    def __init__(self, options: Options) -> None:
+        super().__init__(options)
+        # mypy drops the bodies of functions in files that it only follows, and with them the
+        # attributes that tests get from `cls.partner = …` of their base classes.
+        options.per_module_options.setdefault("odoo.addons.*.tests.*", {})["preserve_asts"] = True
+        options.build_per_module_cache()
+        try:
+            config = find()
+            self.core = Core(config.odoo, list(config.addons))
+        except (ConfigError, ValueError) as error:
+            raise SystemExit(f"om_mypy: {error}") from error
+        self.types = Types(self.core, self.lookup_fully_qualified, options)
+
+    def get_additional_deps(self, file: MypyFile) -> list[tuple[int, str, int]]:
+        if self.types.is_daemon and self.core.refresh():
+            self.types.forget()
+        module = self.core.module_of(file.fullname)
+        if module is None or not _uses_odoo(file):
+            return []
+        packages = [f"odoo.addons.{module}", *self.core.packages(module)]
+        return [(PRI_LOW, name, -1) for name in packages if name != file.fullname]
+
+    def get_additional_indirect_deps(self, file: MypyFile) -> set[str]:
+        return self.types.used.get(file.fullname, set()) - {file.fullname}
+
+    def report_config_data(self, ctx: ReportConfigContext) -> object:
+        if ctx.id != "odoo" and not ctx.id.startswith("odoo."):
+            return None
+        module = self.core.module_of(ctx.id)
+        return [__version__, self.core.version, module and self.core.fingerprint(module)]
+
+    def get_type_analyze_hook(self, fullname: str) -> Callable[[AnalyzeTypeContext], Type] | None:
+        module = fullname.rpartition(".")[0]
+        if module.startswith(FIELDS) and not self.types.is_analyzing:
+            return partial(classes.annotation, self.types)
+        return None
+
+    def get_customize_class_mro_hook(
+        self, fullname: str
+    ) -> Callable[[ClassDefContext], None] | None:
+        if fullname in OPEN:
+            return classes.open_class
+        if self.core.attributes(fullname):
+            return partial(classes.add_attributes, self.types)
+        if fullname.startswith("odoo.addons."):
+            if self.types.model_of(fullname) is None:
+                return partial(classes.prepare, self.types)
+            return partial(classes.set_bases, self.types)
+        return None
+
+    def get_metaclass_hook(self, fullname: str) -> Callable[[ClassDefContext], None] | None:
+        if fullname in ("odoo.models.MetaModel", "odoo.orm.models.MetaModel"):
+            return classes.open_base_model
+        return None
+
+    def get_base_class_hook(self, fullname: str) -> Callable[[ClassDefContext], None] | None:
+        if fullname.startswith("odoo."):
+            return partial(classes.set_members, self.types)
+        return None
+
+    def get_attribute_hook(self, fullname: str) -> Callable[[AttributeContext], Type] | None:
+        if not fullname.startswith("odoo."):
+            return None
+        owner, _, name = fullname.rpartition(".")
+        if kind := self.core.reading(owner, name):
+            return partial(methods.declared, self.types, kind)
+        if owner in ENVIRONMENTS and (model := self.core.environment_model(name)):
+            return partial(methods.environment_records, self.types, model)
+        if owner in BASES or self.types.model_of(owner) is not None:
+            return partial(methods.attribute, self.types, owner, name)
+        return partial(methods.other_attribute, self.types)
+
+    def get_class_attribute_hook(
+        self, fullname: str
+    ) -> Callable[[AttributeContext], Type] | None:
+        """Lets classes use what `cls.partner = …` declares: to mypy it belongs to instances."""
+        owner, _, name = fullname.rpartition(".")
+        info = self.types.info(owner) if owner.startswith("odoo.") else None
+        symbol = info.get(name) if info else None
+        if symbol and symbol.implicit:
+            symbol.implicit = False
+        return None
+
+    def get_method_signature_hook(
+        self, fullname: str
+    ) -> Callable[[MethodSigContext], FunctionLike] | None:
+        owner, _, name = fullname.rpartition(".")
+        if name in ("__getitem__", "__contains__", "get") and _is_environment(owner):
+            return partial(methods.environment_signature, self.types)
+        if name in methods.SIGNATURES and self._is_model(owner):
+            return partial(methods.signature, self.types, name)
+        return None
+
+    def get_function_hook(self, fullname: str) -> Callable[[FunctionContext], Type] | None:
+        return partial(methods.sql, self.types) if fullname == "odoo.tools.sql.SQL" else None
+
+    def get_function_signature_hook(
+        self, fullname: str
+    ) -> Callable[[FunctionSigContext], FunctionLike] | None:
+        return methods.route if fullname in ROUTES else None
+
+    def get_method_hook(self, fullname: str) -> Callable[[MethodContext], Type] | None:
+        if not fullname.startswith("odoo."):
+            return None
+        owner, _, name = fullname.rpartition(".")
+        if name in ("__getitem__", "get") and owner in ENVIRONMENTS:
+            return partial(methods.environment_item, self.types)
+        if name == "ref" and owner in ENVIRONMENTS:
+            return methods.any_result
+        if name == "__getitem__" and _is_environment(owner):
+            return partial(methods.registry_item, self.types)
+        if name in CONVERSIONS and owner.startswith(FIELDS):
+            return methods.converted
+        if self._is_model(owner):
+            return partial(methods.result, self.types, name)
+        return partial(methods.other_result, self.types)
+
+    def _is_model(self, owner: str) -> bool:
+        return owner in BASES or (
+            owner.startswith("odoo.addons.") and self.types.model_of(owner) is not None
+        )
+
+
+def _uses_odoo(file: MypyFile) -> bool:
+    """Whether the file can meet records; a library inside of a module cannot."""
+    for one in file.imports:
+        if isinstance(one, Import):
+            names = [name for name, _ in one.ids]
+        elif isinstance(one, (ImportFrom, ImportAll)) and not one.relative:
+            names = [one.id]
+        else:
+            continue
+        if any(name.partition(".")[0] == "odoo" for name in names):
+            return True
+    return False
+
+
+def _is_environment(owner: str) -> bool:
+    return owner in ENVIRONMENTS or owner.endswith("registry.Registry")
 
 
 def plugin(version: str) -> type[Plugin]:

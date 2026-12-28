@@ -1,0 +1,147 @@
+// Copyright 2026 Taras Shabaranskyi
+// SPDX-License-Identifier: Apache-2.0
+
+//! What the methods and attributes of the ORM give. Odoo 17 and 18 annotate few of them.
+
+/// Methods of records that give records of the same model.
+const SAME_RECORDS: &[&str] = &[
+    "__add__",
+    "__and__",
+    "__or__",
+    "__sub__",
+    "_filtered_access",
+    "_origin",
+    "browse",
+    "concat",
+    "copy",
+    "create",
+    "ensure_one",
+    "exists",
+    "filtered",
+    "filtered_domain",
+    "new",
+    "search",
+    "search_fetch",
+    "sorted",
+    "sudo",
+    "union",
+    "with_company",
+    "with_context",
+    "with_env",
+    "with_prefetch",
+    "with_user",
+];
+
+/// What a call of a method without a type gives: `records`, `iterator`, `item` or a type.
+pub(crate) fn result_of(method: &str) -> Option<&'static str> {
+    Some(match method {
+        name if SAME_RECORDS.contains(&name) => "records",
+        "__iter__" => "iterator",
+        "__getitem__" => "item",
+        "search_count" | "__len__" => "int",
+        "write" | "unlink" | "__bool__" | "__contains__" => "bool",
+        _ => return None,
+    })
+}
+
+/// What attributes read as where Odoo declares something else: `env.cr` of Odoo 18 has a type
+/// without `execute`, a request that a controller sees always has an environment; Odoo 20
+/// gives the context a class that mypy cannot index.
+pub(crate) fn reading(class: &str, attribute: &str) -> Option<&'static str> {
+    let is_environment = matches!(
+        class,
+        "odoo.api.Environment" | "odoo.orm.environments.Environment"
+    );
+    let is_request = matches!(class, "odoo.http.Request" | "odoo.http.requestlib.Request");
+    Some(match attribute {
+        "cr" if is_environment => "Cursor",
+        "context" if is_environment => "dict",
+        "env" if is_request => "Environment",
+        "registry" if is_request => "Registry",
+        "params" if is_request => "dict",
+        _ => return None,
+    })
+}
+
+/// The model of the records behind an attribute of the environment.
+pub(crate) fn environment_model(attribute: &str) -> Option<&'static str> {
+    Some(match attribute {
+        "user" => "res.users",
+        "company" | "companies" => "res.company",
+        _ => return None,
+    })
+}
+
+/// Names that Odoo puts on its classes in ways that mypy does not see or does not type, with
+/// their types.
+pub(crate) fn attributes(class: &str) -> &'static [(&'static str, &'static str)] {
+    match class {
+        "odoo.models.BaseModel" | "odoo.orm.models.BaseModel" => &[
+            ("env", "Environment"),
+            ("pool", "Registry"),
+            ("id", "int"),
+            ("_ids", "any"),
+            ("_prefetch_ids", "any"),
+            ("_fields", "any"),
+            ("_base_classes__", "any"),
+        ],
+        "odoo.api.Environment" | "odoo.orm.environments.Environment" => &[
+            ("cr", "Cursor"),
+            ("uid", "int"),
+            ("uid_origin", "any"),
+            ("context", "any"),
+            ("su", "bool"),
+            ("registry", "Registry"),
+            ("cache", "any"),
+            ("all", "any"),
+            ("args", "any"),
+            ("transaction", "any"),
+            ("_cache_key", "any"),
+            ("_protected", "any"),
+        ],
+        "odoo.tests.common.BaseCase" => &[
+            ("env", "Environment"),
+            ("cr", "Cursor"),
+            ("registry", "Registry"),
+        ],
+        "odoo.http.Request" | "odoo.http.requestlib.Request" => {
+            &[("env", "Environment"), ("session", "Session")]
+        }
+        _ => &[],
+    }
+}
+
+/// Decorators that give the function back.
+pub(crate) const DECORATORS: &[&str] = &[
+    "autovacuum",
+    "model",
+    "model_create_multi",
+    "private",
+    "readonly",
+];
+
+/// Functions that give such a decorator.
+pub(crate) const DECORATOR_MAKERS: &[&str] = &[
+    "constrains",
+    "depends",
+    "depends_context",
+    "onchange",
+    "returns",
+];
+
+const NUMBER_PARTS: &str = "_number";
+
+/// What a column of `_read_group` holds: a type of Python, `value` for what the field reads as,
+/// `records` for the records it leads to.
+pub(crate) fn group_value(function: Option<&str>) -> &'static str {
+    match function {
+        None | Some("sum" | "min" | "max") => "value",
+        Some("count" | "count_distinct" | "day_of_year" | "day_of_month" | "day_of_week") => "int",
+        Some(part) if part.ends_with(NUMBER_PARTS) => "int",
+        Some("avg") => "float",
+        Some("bool_and" | "bool_or") => "bool",
+        Some("recordset") => "records",
+        Some("array_agg" | "array_agg_distinct") => "any",
+        Some(_) => "value",
+    }
+}

@@ -1,0 +1,173 @@
+// Copyright 2026 Taras Shabaranskyi
+// SPDX-License-Identifier: Apache-2.0
+
+//! A directory in which mypy finds every module as `odoo.addons.<name>`.
+
+use std::collections::HashSet;
+use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::io;
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
+use std::process;
+
+use om_struct::Project;
+use pyo3::exceptions::PyValueError;
+use pyo3::prelude::*;
+use ruff_python_ast::{Expr, Stmt};
+use ruff_python_parser::parse_module;
+
+/// Lies in a directory that this module made, so it may be replaced.
+const MARK: &str = ".om_mypy";
+
+/// How the names of entries begin that are not in their place yet.
+const TEMPORARY: &str = ".new-";
+
+/// Makes the directory and gives the names of the modules that `addons` hold. What is already
+/// right stays as it is, so that commands that run at the same time do not disturb each other.
+#[pyfunction]
+#[expect(clippy::needless_pass_by_value, reason = "Python gives the paths away")]
+pub(crate) fn lay_out(root: PathBuf, odoo: PathBuf, addons: Vec<PathBuf>) -> PyResult<Vec<String>> {
+    let project = Project::open(&odoo, addons.iter()).map_err(|error| crate::core::fail(&error))?;
+    let snapshot = project.snapshot();
+    let package = root.join("odoo");
+    if package.exists() && !root.join(MARK).exists() {
+        let message = format!("{} was not made by om_mypy", root.display());
+        return Err(PyValueError::new_err(message));
+    }
+    let modules = package.join("addons");
+    fs::create_dir_all(&modules)?;
+    let mark = Directory::new(&root);
+    mark.write(MARK, "")?;
+
+    let mut top = Directory::new(&package);
+    top.names.insert("addons".into());
+    for entry in fs::read_dir(odoo.join("odoo"))? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name != "addons" && name != "__pycache__" {
+            top.link(name, &fs::canonicalize(entry.path())?)?;
+        }
+    }
+    if !top.names.contains(OsStr::new("__init__.py")) {
+        top.write("__init__.pyi", &package_names(&odoo)?)?;
+        top.names.insert("__init__.pyi".into());
+    }
+    top.remove_others()?;
+
+    let own: Vec<_> = addons
+        .iter()
+        .map(fs::canonicalize)
+        .collect::<io::Result<_>>()?;
+    let mut inner = Directory::new(&modules);
+    inner.write("__init__.py", "")?;
+    inner.names.insert("__init__.py".into());
+    let mut names = Vec::new();
+    for module in snapshot.modules() {
+        inner.link(module.name().into(), &fs::canonicalize(module.path())?)?;
+        let is_own = Path::new(module.path())
+            .parent()
+            .and_then(|parent| fs::canonicalize(parent).ok())
+            .is_some_and(|parent| own.contains(&parent));
+        if is_own {
+            names.push(module.name().to_owned());
+        }
+    }
+    inner.remove_others()?;
+    Ok(names)
+}
+
+/// A directory and the names that belong into it.
+struct Directory<'p> {
+    path: &'p Path,
+    names: HashSet<OsString>,
+}
+
+impl<'p> Directory<'p> {
+    fn new(path: &'p Path) -> Self {
+        Self {
+            path,
+            names: HashSet::new(),
+        }
+    }
+
+    fn link(&mut self, name: OsString, target: &Path) -> io::Result<()> {
+        let link = self.path.join(&name);
+        self.names.insert(name);
+        if fs::read_link(&link).is_ok_and(|current| current == target) {
+            return Ok(());
+        }
+        self.replace(&link, |new| symlink(target, new))
+    }
+
+    fn write(&self, name: &str, text: &str) -> io::Result<()> {
+        let file = self.path.join(name);
+        if fs::read_to_string(&file).is_ok_and(|current| current == text) {
+            return Ok(());
+        }
+        self.replace(&file, |new| fs::write(new, text))
+    }
+
+    /// Puts a new entry in the place of the old one in one step.
+    fn replace(&self, at: &Path, make: impl Fn(&Path) -> io::Result<()>) -> io::Result<()> {
+        let new = self.path.join(format!("{TEMPORARY}{}", process::id()));
+        make(&new)?;
+        fs::rename(&new, at)
+    }
+
+    /// Removes the links that an older run left.
+    fn remove_others(&self) -> io::Result<()> {
+        for entry in fs::read_dir(self.path)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let is_temporary = name.to_string_lossy().starts_with(TEMPORARY);
+            if self.names.contains(&name) || is_temporary || entry.file_type()?.is_dir() {
+                continue;
+            }
+            match fs::remove_file(entry.path()) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Since 19.0 `odoo` has no `__init__.py`: `odoo/init.py` puts names on it with
+/// `odoo.Command = Command`. The text of a stub with the same names.
+fn package_names(odoo: &Path) -> io::Result<String> {
+    let source = fs::read_to_string(odoo.join("odoo").join("init.py"))?;
+    let Ok(module) = parse_module(&source) else {
+        return Ok(String::new());
+    };
+    let body = &module.syntax().body;
+    let bound: Vec<_> = body.iter().filter_map(bound_name).collect();
+    let mut stub = String::new();
+    for statement in body {
+        let Stmt::ImportFrom(import) = statement else {
+            continue;
+        };
+        let from = import.module.as_ref().map_or("", |name| name.as_str());
+        let dots = ".".repeat(usize::try_from(import.level).unwrap_or(0));
+        for alias in &import.names {
+            let name = alias.name.as_str();
+            if bound.contains(&name) {
+                for part in ["from ", &dots, from, " import ", name, " as ", name, "\n"] {
+                    stub.push_str(part);
+                }
+            }
+        }
+    }
+    Ok(stub)
+}
+
+/// The name in `odoo.name = …`.
+fn bound_name(statement: &Stmt) -> Option<&str> {
+    let Stmt::Assign(assign) = statement else {
+        return None;
+    };
+    match assign.targets.first()? {
+        Expr::Attribute(target) => Some(target.attr.as_str()),
+        _ => None,
+    }
+}
