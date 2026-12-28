@@ -20,6 +20,7 @@ import pytest
 VARIABLE = "OM_MYPY_ODOO_SOURCES"
 VERSIONS = ("17.0", "18.0", "19.0", "20.0")
 MODULES = Path(__file__).parent / "modules"
+STRICT = Path(__file__).parent / "strict"
 
 
 @dataclass(frozen=True)
@@ -49,14 +50,20 @@ class Project:
         path.write_text(text.replace(old, new), encoding="utf-8")
 
 
-def make_project(root: Path, version: str) -> Project:
+def newer(version: str) -> tuple[str, ...]:
+    """Odoo 20 does not run on older versions of Python, but mypy can check for a newer one."""
+    is_old = version == "20.0" and sys.version_info < (3, 12)
+    return ("--", "--python-version", "3.12") if is_old else ()
+
+
+def make_project(root: Path, version: str, modules: Path = MODULES) -> Project:
     """Copies the modules of the tests into a new directory."""
     sources = os.environ.get(VARIABLE)
     if not sources:
         pytest.skip(f"needs {VARIABLE}")
     odoo = Path(sources) / version
     assert (odoo / "odoo" / "release.py").is_file(), f"{odoo} has no Odoo"
-    shutil.copytree(MODULES, root, dirs_exist_ok=True)
+    shutil.copytree(modules, root, dirs_exist_ok=True)
     (root / "pyproject.toml").write_text(f'[tool.om_mypy]\nodoo = "{odoo}"\n', encoding="utf-8")
     return Project(root, odoo)
 
@@ -68,7 +75,7 @@ def projects(tmp_path_factory: pytest.TempPathFactory) -> dict[str, tuple[Projec
         version: make_project(tmp_path_factory.mktemp(f"odoo-{version}"), version)
         for version in VERSIONS
     }
-    started = {version: project.start() for version, project in made.items()}
+    started = {version: project.start(*newer(version)) for version, project in made.items()}
     found = {}
     for version, process in started.items():
         output, errors = process.communicate()

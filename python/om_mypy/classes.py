@@ -76,6 +76,8 @@ def set_bases(types: Types, ctx: ClassDefContext) -> None:
     if answer is None:
         return
     _add_field_classes(types, ctx.api)
+    if types.is_strict:
+        _annotate(ctx)
     found = [_info(ctx.api, name) for name in answer.classes if name != info.fullname]
     infos = [one for one in found if one]
     if len(infos) != len(found) and not ctx.api.final_iteration:
@@ -347,8 +349,11 @@ def add_attributes(types: Types, ctx: ClassDefContext) -> None:
     """Declares what Odoo sets on a class of its own in ways that mypy does not see."""
     info = ctx.cls.info
     type_decorators(types, ctx.api)
-    if ctx.cls.fullname in BASES:
+    if info.fullname in BASES:
         _type_iteration(ctx)
+        _widen_flags(ctx.cls)
+        if types.is_strict:
+            _annotate(ctx)
     for name, kind in types.core.attributes(info.fullname):
         if name in info.names:
             continue
@@ -441,6 +446,34 @@ def _type_iteration(ctx: ClassDefContext) -> None:
         made = UnboundType(ITERATOR, [UnboundType(SELF)])
         kind = CallableType([any_type()], [ARG_POS], ["self"], made, fallback)
         function.type = function.unanalyzed_type = kind
+
+
+def _annotate(ctx: ClassDefContext) -> None:
+    """`--strict` forbids calls of functions without annotations, also of those that only their
+    authors can annotate."""
+    api = ctx.api
+    assert isinstance(api, SemanticAnalyzer)
+    if api.errors.file not in api.errors.ignored_files:
+        return
+    fallback = api.named_type("builtins.function")
+    for function in functions(ctx.cls):
+        if function.type is None:
+            any_types: list[Type] = [any_type()] * len(function.arg_kinds)
+            kind = CallableType(
+                any_types, function.arg_kinds, function.arg_names, any_type(), fallback
+            )
+            function.type = function.unanalyzed_type = kind
+
+
+def _widen_flags(cls: ClassDef) -> None:
+    """`write` and `unlink` always give `True`, but modules write `-> bool` over them."""
+    for function in functions(cls):
+        kind = function.unanalyzed_type
+        if isinstance(kind, CallableType) and isinstance(kind.ret_type, UnboundType):
+            made = kind.ret_type
+            if made.name.endswith("Literal") and [str(one) for one in made.args] == ["True"]:
+                wide = UnboundType("bool")
+                function.type = function.unanalyzed_type = kind.copy_modified(ret_type=wide)
 
 
 def _type_variable(api: SemanticAnalyzerPluginInterface, tree: MypyFile) -> UnboundType:

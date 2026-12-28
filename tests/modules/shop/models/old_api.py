@@ -21,7 +21,7 @@ class OldApi(models.Model):
 
     def write(self, vals):
         # 17 > bool
-        # 18 19 20 > Literal[True]
+        # 18 19 20 > bool
         reveal_type(super().write(vals))
         return super().write(vals)
 
@@ -35,5 +35,5 @@ class OldApi(models.Model):
         # > shop.old.api
         reveal_type(self.exists().ensure_one())
         # 17 18 > bool
-        # 19 20 > Literal[True]
+        # 19 20 > bool
         reveal_type(self.unlink())

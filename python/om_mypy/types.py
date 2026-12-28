@@ -68,6 +68,9 @@ class Types:
     ) -> None:
         self.core = core
         self.is_daemon = options.fine_grained_incremental
+        self.is_strict = options.disallow_untyped_calls or any(
+            section.get("disallow_untyped_calls") for section in options.per_module_options.values()
+        )
         self.is_analyzing = False
         self.used: dict[str, set[str]] = {}
         self._lookup = lookup

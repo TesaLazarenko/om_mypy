@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import Project
+from conftest import Project, make_project
 
 ITEM = "shop/models/item.py"
 
@@ -206,3 +206,10 @@ def test_an_unknown_module_is_named(project: Project) -> None:
     process = project.start("shpo")
     assert process.communicate()[1] == "om-mypy: no module 'shpo'\n"
     assert process.returncode == 2
+
+
+def test_odoo_20_needs_its_python(tmp_path: Path) -> None:
+    process = make_project(tmp_path, "20.0").start("shop", "--", "--python-version", "3.11")
+    output, errors = process.communicate()
+    assert "Odoo 20.0 needs Python 3.12" in output + errors
+    assert process.returncode == 1

@@ -46,6 +46,8 @@ class OdooPlugin(Plugin):
 
     def __init__(self, options: Options) -> None:
         super().__init__(options)
+        # `odoo/fields.py` gives names from other files, which `--strict` forbids.
+        options.per_module_options.setdefault("odoo.*", {}).setdefault("implicit_reexport", True)
         # mypy drops the bodies of functions in files that it only follows, and with them the
         # attributes that tests get from `cls.partner = …` of their base classes.
         options.per_module_options.setdefault("odoo.addons.*.tests.*", {})["preserve_asts"] = True
@@ -55,6 +57,13 @@ class OdooPlugin(Plugin):
             self.core = Core(config.odoo, list(config.addons))
         except (ConfigError, ValueError) as error:
             raise SystemExit(f"om_mypy: {error}") from error
+        if options.python_version < self.core.python:
+            oldest = ".".join(map(str, self.core.python))
+            text = f"Odoo {self.core.version} needs Python {oldest}: mypy takes --python-version {oldest}"
+            raise SystemExit(f"om_mypy: {text}")
+        # Nobody can annotate the functions of others, and `--strict` reports one's own functions
+        # without annotations where they are.
+        options.untyped_calls_exclude.append("odoo")
         self.types = Types(self.core, self.lookup_fully_qualified, options)
 
     def get_additional_deps(self, file: MypyFile) -> list[tuple[int, str, int]]:
@@ -73,7 +82,7 @@ class OdooPlugin(Plugin):
         if ctx.id != "odoo" and not ctx.id.startswith("odoo."):
             return None
         module = self.core.module_of(ctx.id)
-        return [__version__, self.core.version, module and self.core.fingerprint(module)]
+        return [__version__, self.core.version, module and self.core.fingerprint(module), self.types.is_strict]
 
     def get_type_analyze_hook(self, fullname: str) -> Callable[[AnalyzeTypeContext], Type] | None:
         module = fullname.rpartition(".")[0]

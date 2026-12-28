@@ -1,0 +1,59 @@
+# Copyright 2026 Taras Shabaranskyi
+# SPDX-License-Identifier: Apache-2.0
+
+from __future__ import annotations
+
+from typing import Any
+
+from odoo import _, api, fields, models
+from odoo.exceptions import UserError
+
+
+class Good(models.Model):
+    _name = "good.good"
+    _description = "Good"
+    _order = "name"
+
+    name = fields.Char(required=True)
+    partner_id = fields.Many2one("res.partner")
+    total = fields.Float(compute="_compute_total", store=True)
+    parent_id = fields.Many2one("good.good")
+    child_ids = fields.One2many("good.good", "parent_id")
+
+    @api.depends("child_ids.total")
+    def _compute_total(self) -> None:
+        for one in self:
+            one.total = sum(one.child_ids.mapped("total"))
+
+    @api.model_create_multi
+    def create(self, vals_list: list[dict[str, Any]]) -> Good:
+        records = super().create(vals_list)
+        records.partner_id.write({"name": "x"})
+        return records
+
+    def write(self, vals: dict[str, Any]) -> bool:
+        if not self:
+            raise UserError(_("Nothing"))
+        return super().write(vals)
+
+    def action_open(self) -> dict[str, Any]:
+        self.ensure_one()
+        return {"type": "ir.actions.act_window", "res_id": self.id, "name": self.name}
+
+    @api.onchange("partner_id")
+    def _onchange_partner(self) -> None:
+        self.name = self.partner_id.name or ""
+
+    @api.constrains("name")
+    def _check_name(self) -> None:
+        if self.search_count([("name", "=", self.name)]) > 1:
+            raise UserError(self.env._("Twice") if hasattr(self.env, "_") else _("Twice"))
+
+
+class Partner(models.Model):
+    _inherit = "res.partner"
+
+    good_ids = fields.One2many("good.good", "partner_id")
+
+    def goods(self) -> Good:
+        return self.good_ids.filtered(lambda good: good.total > 0).sorted("name")

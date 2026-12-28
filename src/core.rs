@@ -12,7 +12,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use om_struct::{
-    DefinitionRef, Gap, Lookup, MemberContent, ModelKind, ModelRef, Project, Snapshot, Value, View,
+    DefinitionRef, Gap, Lookup, MemberContent, ModelKind, ModelRef, Project, Snapshot, Value,
+    Version, View,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -293,6 +294,16 @@ impl Core {
     #[getter]
     fn version(&self) -> &'static str {
         self.snapshot().version().series()
+    }
+
+    /// The oldest Python that runs this Odoo.
+    #[getter]
+    fn python(&self) -> (u8, u8) {
+        if self.snapshot().version() >= Version::V20 {
+            (3, 12)
+        } else {
+            (3, 10)
+        }
     }
 
     /// The names that modules add to `odoo.fields`.

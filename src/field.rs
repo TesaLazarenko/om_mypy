@@ -68,7 +68,8 @@ fn accepts(value: &str) -> Vec<&'static str> {
             "bool",
             "none",
         ],
-        "int" | "float" => vec!["float", "bool", "none"],
+        // `bool` is a kind of `int`, and in a list of its own it misleads `sum`.
+        "int" | "float" => vec!["float", "none"],
         "date" | "datetime" => vec!["date", "str", "bool", "none"],
         "BinaryValue" => vec!["BinaryValue", "str", "dict", "bool", "none"],
         "bytes" => vec!["bytes", "str", "bool", "none"],
