@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright 2026 Taras Shabaranskyi
+     SPDX-License-Identifier: Apache-2.0 -->
+<odoo>
+    <record id="unlisted" model="shop.item">
+        <field name="name">First</field>
+    </record>
+    <record id="open" model="ir.actions.act_window">
+        <field name="res_model">shop.item</field>
+    </record>
+    <template id="page"/>
+</odoo>

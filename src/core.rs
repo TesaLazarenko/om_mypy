@@ -11,18 +11,20 @@ use std::num::NonZero;
 use std::os::unix::fs::MetadataExt;
 use std::panic::resume_unwind;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use om_struct::{
-    DefinitionRef, Gap, Lookup, MemberContent, ModelKind, ModelRef, Project, Snapshot, Value,
-    Version, View,
+    DefinitionRef, Gap, Lookup, MemberContent, ModelKind, ModelRef, ModuleRef, Project, Snapshot,
+    Value, Version, View,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 use crate::check::{Check, Finding, model_name};
+use crate::data;
 use crate::domain::{Place, wrong_key};
 use crate::field::FieldType;
 use crate::layout::{Laid, lay_out};
@@ -60,13 +62,19 @@ struct State {
     view_fingerprints: HashMap<String, Option<u64>>,
     /// The keys that methods of a class take out of values, by the full name of the class.
     taken_out: Option<Arc<HashMap<String, BTreeSet<String>>>>,
+    /// The records of data files, by module.
+    data: HashMap<String, Arc<data::Records>>,
+    /// Records that a module declares under the name of another one: the id, the module, the model.
+    lent: Option<Arc<HashMap<String, (String, String)>>>,
 }
 
 /// What models give to the abstract models that they take in.
 #[derive(Default)]
 struct Provided {
-    /// The abstract models behind each name of a member.
-    names: HashMap<String, BTreeSet<String>>,
+    /// Sets of abstract models, one for each class that belongs to models which take them in.
+    mixins: Vec<BTreeSet<String>>,
+    /// Which of the sets are behind each name of a member.
+    names: HashMap<String, Vec<usize>>,
     /// Abstract models that something unreadable takes in: it may give them any name.
     vague: BTreeSet<String>,
 }
@@ -103,6 +111,8 @@ impl State {
             fingerprints: HashMap::new(),
             view_fingerprints: HashMap::new(),
             taken_out: None,
+            data: HashMap::new(),
+            lent: None,
             snapshot,
             views: HashMap::new(),
             sources: HashMap::new(),
@@ -204,8 +214,7 @@ impl Core {
     /// Whether some model that takes in the abstract one gives the name.
     pub(crate) fn is_provided(&self, mixin: &str, name: &str) -> bool {
         let provided = self.provided();
-        let has = |found: &BTreeSet<String>| found.contains(mixin);
-        has(&provided.vague) || provided.names.get(name).is_some_and(has)
+        provided.vague.contains(mixin) || provided.mixins(name).contains(mixin)
     }
 
     fn provided(&self) -> Arc<Provided> {
@@ -249,21 +258,27 @@ impl Core {
         }
         let mut found = BTreeSet::new();
         let mut asked = BTreeSet::new();
+        let mut ids = BTreeSet::new();
         for file in python_files(Path::new(module.path()).to_owned()) {
             let text = fs::read_to_string(&file).unwrap_or_default();
             let source = Source::new(&text);
             found.extend(words(&text));
+            ids.extend(source.ids.iter().cloned());
             asked.extend(source.asked.iter().filter(|name| !name.is_empty()).cloned());
             lock(&self.state).sources.insert(file, Arc::new(source));
         }
         for name in asked {
             self.view_fingerprint(&name).hash(hasher);
         }
+        for id in ids {
+            self.record(&id).hash(hasher);
+            self.missing_record(module.name(), &id, "").hash(hasher);
+        }
         for word in found {
-            let mixins = provided.names.get(&word);
+            let mixins = provided.mixins(&word);
             let model = whole.model(&word).found();
             let is_in_tests = test_models.contains(&word);
-            if mixins.is_some() || model.is_some() || is_in_tests {
+            if !mixins.is_empty() || model.is_some() || is_in_tests {
                 (&word, mixins, is_in_tests).hash(hasher);
                 for owner in model.iter().flat_map(ModelRef::declared_by) {
                     owner.name().hash(hasher);
@@ -345,6 +360,139 @@ impl Core {
         })
     }
 
+    /// The records that the data files of a module create.
+    fn data(&self, module: &ModuleRef<'_>) -> Arc<data::Records> {
+        if let Some(known) = lock(&self.state).data.get(module.name()) {
+            return Arc::clone(known);
+        }
+        let found = Arc::new(data::read(module.name(), Path::new(module.path())));
+        let mut state = lock(&self.state);
+        let kept = state.data.entry(module.name().to_owned()).or_insert(found);
+        Arc::clone(kept)
+    }
+
+    fn lent(&self) -> Arc<HashMap<String, (String, String)>> {
+        if let Some(known) = &lock(&self.state).lent {
+            return Arc::clone(known);
+        }
+        let snapshot = self.snapshot();
+        let modules: Vec<_> = snapshot.modules().collect();
+        let read = in_parallel(&modules, |module| {
+            data::read_lent(module.name(), Path::new(module.path()))
+        });
+        let mut found = HashMap::new();
+        for (module, records) in modules.iter().zip(read) {
+            for (id, model) in records {
+                found.insert(id, (module.name().to_owned(), model));
+            }
+        }
+        let found = Arc::new(found);
+        Arc::clone(lock(&self.state).lent.insert(found))
+    }
+
+    /// The module that creates the record with an XML id, and the model of the record.
+    fn record(&self, id: &str) -> Option<(String, String)> {
+        let snapshot = self.snapshot();
+        let (prefix, name) = id.split_once('.')?;
+        let owner = snapshot.module(prefix)?;
+        let records = self.data(&owner);
+        let known = records.get(id).cloned();
+        let known = known.or_else(|| data::reflected(name).map(str::to_owned));
+        if let Some(model) = known.or_else(|| self.parent_record(&records, id)) {
+            return Some((prefix.to_owned(), model));
+        }
+        self.lent().get(id).cloned()
+    }
+
+    /// The model of a record that Odoo creates for `_inherits`: `base.user_admin_res_partner`.
+    fn parent_record(&self, records: &data::Records, id: &str) -> Option<String> {
+        let whole = self.whole_view();
+        id.match_indices('_').find_map(|(at, _)| {
+            let model = whole.model(records.get(id.get(..at)?)?).found()?;
+            let parents = model.linearization().filter_map(|class| class.inherits());
+            let mut names = parents.flatten().map(|(parent, _)| parent);
+            names
+                .find(|parent| id.get(at + 1..) == Some(&parent.replace('.', "_")))
+                .map(str::to_owned)
+        })
+    }
+
+    /// Whether the files of a module have the name of a record that no data file declares: code
+    /// may create it.
+    fn is_mentioned(module: &ModuleRef<'_>, name: &str) -> bool {
+        let files = files_with(
+            Path::new(module.path()).to_owned(),
+            &["py", "xml", "csv", "sql"],
+        );
+        let found = in_parallel(&files, |file| {
+            let text = fs::read_to_string(file).unwrap_or_default();
+            let has_maker = MAKERS.iter().any(|maker| text.contains(maker));
+            let is_part = |part: char| part.is_alphanumeric() || part == '_';
+            text.match_indices(name).any(|(at, _)| {
+                let (before, rest) = text.split_at(at);
+                let is_whole = !rest
+                    .get(name.len()..)
+                    .is_some_and(|rest| rest.starts_with(is_part));
+                // `"xml_id": "sale.order_1"` makes a record, and `env.ref("sale.order_1")` uses it.
+                let id = before.trim_end_matches(|one| is_part(one) || one == '.');
+                let is_made = || has_maker && !id.trim_end_matches(['"', '\'']).ends_with("ref(");
+                is_whole
+                    && (before.is_empty()
+                        || before.ends_with(['"', '\'', '\n'])
+                        || (before.ends_with('.') && is_made()))
+            })
+        });
+        found.contains(&true)
+    }
+
+    /// Whether a module comes with another one.
+    fn sees(&self, module: &str, other: &str) -> bool {
+        self.view(module)
+            .is_none_or(|view| view.modules().any(|visible| visible.name() == other))
+    }
+
+    /// Why a module cannot refer to a record. `wanted` begins the name of the model that the
+    /// record must have.
+    pub(crate) fn missing_record(&self, module: &str, id: &str, wanted: &str) -> Option<Complaint> {
+        let (prefix, name) = id.split_once('.')?;
+        if name.is_empty()
+            || prefix.starts_with("__")
+            || name.starts_with(|first: char| first.is_ascii_digit())
+        {
+            return None; // `groups="."`, exported records, accounts of a company.
+        }
+        let snapshot = self.snapshot();
+        let Some((owner, model)) = self.record(id) else {
+            let owner = snapshot.module(prefix);
+            let makers = [owner, snapshot.module(module)];
+            if makers
+                .iter()
+                .flatten()
+                .any(|one| Self::is_mentioned(one, name))
+            {
+                return None;
+            }
+            let records = owner.map(|module| self.data(&module));
+            let ids = records.iter().flat_map(|records| records.keys());
+            let hint = hint(id, ids.map(String::as_str));
+            return Some(("odoo-xmlid", format!("Unknown XML id \"{id}\"{hint}")));
+        };
+        if !model.starts_with(wanted) {
+            let message =
+                format!("XML id \"{id}\" is a record of \"{model}\", not of \"{wanted}\"");
+            return Some(("odoo-xmlid", message));
+        }
+        // Nobody is in a group that is not there.
+        if wanted == GROUPS || self.sees(module, &owner) {
+            return None;
+        }
+        let message = format!(
+            "XML id \"{id}\" belongs to the module \"{owner}\", which is not among the \
+             dependencies of \"{module}\""
+        );
+        Some(("odoo-depends", message))
+    }
+
     /// Why a module cannot use a model.
     pub(crate) fn missing_model(&self, module: &str, model: &str) -> Option<Complaint> {
         let view = self.view(module)?;
@@ -380,32 +528,46 @@ impl Provided {
         let takers = in_parallel(&models, Taker::new);
         let mut found = Self::default();
         let mut classes: HashMap<&str, (&DefinitionRef<'_>, BTreeSet<&str>)> = HashMap::new();
-        let mut names: HashMap<&str, BTreeSet<&str>> = HashMap::new();
+        let mut unwritten = Vec::new();
         for taker in takers.iter().flatten() {
             if taker.is_vague {
-                let mixins = taker.mixins.iter().map(|name| (*name).to_owned());
-                found.vague.extend(mixins);
+                found
+                    .vague
+                    .extend(taker.mixins.iter().copied().map(str::to_owned));
             }
             for class in &taker.classes {
                 let known = classes.entry(class.qualified_name());
                 let (_, mixins) = known.or_insert_with(|| (class, BTreeSet::new()));
                 mixins.extend(&taker.mixins);
             }
-            for name in &taker.unwritten {
-                names.entry(name).or_default().extend(&taker.mixins);
+            unwritten.push((&taker.mixins, taker.unwritten.clone()));
+        }
+        let classes: Vec<_> = classes.into_values().collect();
+        let written = in_parallel(&classes, |(class, _)| {
+            class.members().map(|one| one.name()).collect::<Vec<_>>()
+        });
+        let written = classes.iter().map(|(_, mixins)| mixins).zip(written);
+        for (mixins, names) in written.chain(unwritten) {
+            let at = found.mixins.len();
+            found
+                .mixins
+                .push(mixins.iter().copied().map(str::to_owned).collect());
+            for name in names {
+                if let Some(known) = found.names.get_mut(name) {
+                    known.push(at);
+                } else {
+                    found.names.insert(name.to_owned(), vec![at]);
+                }
             }
         }
-        for (class, mixins) in classes.values() {
-            for member in class.members() {
-                names.entry(member.name()).or_default().extend(mixins);
-            }
-        }
-        let owned = |(name, mixins): (&str, BTreeSet<&str>)| {
-            let mixins = mixins.into_iter().map(str::to_owned).collect();
-            (name.to_owned(), mixins)
-        };
-        found.names = names.into_iter().map(owned).collect();
         found
+    }
+
+    /// The abstract models that get the name from models which take them in.
+    fn mixins(&self, name: &str) -> BTreeSet<&str> {
+        let sets = self.names.get(name).into_iter().flatten();
+        let sets = sets.filter_map(|at| self.mixins.get(*at));
+        sets.flatten().map(String::as_str).collect()
     }
 }
 
@@ -441,6 +603,10 @@ impl<'v> Taker<'v> {
 /// The files of Python in a directory and below, apart from links and hidden directories: the
 /// cache of mypy has links back to the modules.
 fn python_files(directory: PathBuf) -> Vec<PathBuf> {
+    files_with(directory, &["py"])
+}
+
+fn files_with(directory: PathBuf, ends: &[&str]) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let mut directories = vec![directory];
     while let Some(directory) = directories.pop() {
@@ -450,13 +616,37 @@ fn python_files(directory: PathBuf) -> Vec<PathBuf> {
             let is_directory = entry.file_type().is_ok_and(|kind| kind.is_dir());
             if is_directory && !is_hidden {
                 directories.push(path);
-            } else if path.extension().is_some_and(|end| end == "py") {
+            } else if path
+                .extension()
+                .is_some_and(|end| ends.iter().any(|one| end == *one))
+            {
                 found.push(path);
             }
         }
     }
     found
 }
+
+pub(crate) const GROUPS: &str = "res.groups";
+
+/// Whether the rows of the model are those of other tables, often with their ids.
+fn is_sql_view(model: &ModelRef<'_>) -> bool {
+    let mut settings = model.linearization().filter_map(|class| {
+        let mut members = class.members();
+        let found = members.find(|member| member.name() == "_auto")?;
+        Some(found.extent()?.text().ok()?.contains("False"))
+    });
+    settings.next().unwrap_or(false)
+}
+
+/// What code that creates XML ids mentions.
+const MAKERS: [&str; 5] = [
+    "ir.model.data",
+    "\"xml_id\"",
+    "'xml_id'",
+    "_update_xmlids",
+    "_load_records",
+];
 
 /// The names in a text, with dots and without.
 fn words(text: &str) -> HashSet<String> {
@@ -469,19 +659,29 @@ fn words(text: &str) -> HashSet<String> {
 /// Does the same with every item on all cores; the results are in the order of the items.
 fn in_parallel<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let cores = thread::available_parallelism().map_or(1, NonZero::get);
-    let size = items.len().div_ceil(cores).max(1);
-    let work = &work;
-    thread::scope(|scope| {
-        let parts = items.chunks(size);
-        let started: Vec<_> = parts
-            .map(|part| scope.spawn(move || part.iter().map(work).collect::<Vec<_>>()))
-            .collect();
+    let next = AtomicUsize::new(0);
+    // A free thread takes the next item: some take much longer than others.
+    let run = || {
+        let mut done = Vec::new();
+        loop {
+            let at = next.fetch_add(1, Ordering::Relaxed);
+            let Some(item) = items.get(at) else {
+                return done;
+            };
+            done.push((at, work(item)));
+        }
+    };
+    let mut found: Vec<_> = thread::scope(|scope| {
+        let threads = (0..cores.min(items.len())).map(|_| scope.spawn(run));
+        let started: Vec<_> = threads.collect();
         let ended = started.into_iter().map(|one| match one.join() {
             Ok(results) => results,
             Err(panic) => resume_unwind(panic),
         });
         ended.flatten().collect()
-    })
+    });
+    found.sort_unstable_by_key(|(at, _)| *at);
+    found.into_iter().map(|(_, result)| result).collect()
 }
 
 fn now() -> i64 {
@@ -622,6 +822,11 @@ impl Core {
             return Ok(false);
         }
         let began = now();
+        {
+            let mut state = lock(&self.state);
+            state.data.clear();
+            state.lent = None;
+        }
         let before = self.snapshot();
         let mut project = lock(&self.project);
         project.refresh().map_err(|error| fail(&error))?;
@@ -872,6 +1077,11 @@ impl Core {
             .collect()
     }
 
+    /// Where keys leave the variables of dicts in a file, and the keys.
+    fn popped(&self, path: &str) -> Vec<Spot> {
+        self.source(path).popped.clone()
+    }
+
     /// Whether a file sets the attribute to a text that Odoo reads as a number: `"5"`.
     #[expect(clippy::needless_pass_by_value, reason = "Python gives the place away")]
     fn is_set_to_number(&self, path: &str, spot: Spot) -> bool {
@@ -904,6 +1114,34 @@ impl Core {
             return None;
         }
         Some(no_field(&found, name))
+    }
+
+    /// Why ids of one model cannot stand for records of another one.
+    fn ids_error(&self, module: &str, wanted: &str, owner: &str) -> Option<String> {
+        let view = self.view(module)?;
+        let has_own_ids = |name| {
+            let found = view.model(name).found();
+            found.is_some_and(|model| model.kind() != ModelKind::Abstract && !is_sql_view(&model))
+        };
+        // All actions take their numbers from one sequence.
+        let is_action = wanted == "ir.actions.actions" && owner.starts_with("ir.actions.");
+        let is_wrong = wanted != owner && !is_action && has_own_ids(wanted) && has_own_ids(owner);
+        is_wrong.then(|| format!("Records of \"{wanted}\" are wanted here, not ids of \"{owner}\""))
+    }
+
+    /// The model of the record with an XML id, and whether the module always comes with it.
+    fn record_model(&self, module: &str, id: &str) -> Option<(String, bool)> {
+        let (owner, model) = self.record(id)?;
+        Some((model, self.sees(module, &owner)))
+    }
+
+    /// Why a file cannot refer to a record, unless it asks for the module of the record.
+    fn record_error(&self, module: &str, id: &str, wanted: &str, path: &str) -> Option<Complaint> {
+        let owner = id.split('.').next().unwrap_or_default();
+        if self.is_asked(path, owner) || self.is_asked(path, id) {
+            return None;
+        }
+        self.missing_record(module, id, wanted)
     }
 
     /// Whether a file asks if something with this name is there.

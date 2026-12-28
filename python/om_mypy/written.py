@@ -10,23 +10,28 @@ from collections.abc import Iterator
 from mypy.nodes import (
     AssignmentStmt,
     Block,
+    CallExpr,
     ClassDef,
     ConditionalExpr,
     Decorator,
     DelStmt,
+    DictExpr,
     Expression,
+    ExpressionStmt,
     ForStmt,
     FuncDef,
     IfStmt,
     IndexExpr,
     ListExpr,
     MatchStmt,
+    MemberExpr,
     MypyFile,
     NameExpr,
     Node,
     OperatorAssignmentStmt,
     OpExpr,
     Statement,
+    StrExpr,
     TryStmt,
     TupleExpr,
     Var,
@@ -66,40 +71,50 @@ def statements(block: Block | None) -> Iterator[Statement]:
 class Written:
     """The values of assignments, and what a local variable with one assignment holds."""
 
-    def __init__(self, tree: MypyFile) -> None:
+    def __init__(self, tree: MypyFile, popped: list[tuple[int, int, str]]) -> None:
         self._values: dict[int, Expression] = {}
         self._assigned: dict[Node, list[tuple[int, Expression]]] = {}
         self._added: dict[Node, list[tuple[int, Expression]]] = {}
         self._items: dict[Node, list[tuple[int, Expression, Expression]]] = {}
         self._unclear: set[Node] = set()
+        # What a function gets: its parameters, and the variables that loops go with over them.
+        self._given: set[Node] = set()
+        self._loops: dict[Node, list[Node]] = {}
+        self._removed: dict[Node, set[str]] = {}
         body = Block(tree.defs)
         self._read(body)
         names = NameAndMemberCollector()
         body.accept(names)
+        keys = {(line, column): key for line, column, key in popped}
         for member in names.member_exprs:
             if member.name in REMOVING:
-                self._forget(member.expr)
+                spot = (member.expr.line, member.expr.column)
+                self._remove(member.expr, keys.get(spot) if member.name == "pop" else None)
 
     def value(self, target: Expression) -> Expression | None:
         """What an assignment gives to the target."""
         return self._values.get(id(target))
 
-    def parts(self, expression: Expression, line: int) -> Iterator[tuple[Expression, int]]:
+    def parts(
+        self, expression: Expression, line: int, *, is_inner: bool = False
+    ) -> Iterator[tuple[Expression, int]]:
         """The expressions that make up the value at a line: both sides of `+`, both ends of a
         condition, what the variable got before. With each comes the line at which its own
         variables count, so that `domain = [*domain, …]` leads to an end."""
         node = _local(expression)
+        if is_inner and self.removed(expression):
+            return
         if node and self._is_plain(node):
             [(start, first)] = self._assigned[node]
             for before, value in ((start, first), *self._added.get(node, [])):
                 if start <= before < line:
-                    yield from self.parts(value, before)
+                    yield from self.parts(value, before, is_inner=True)
         elif isinstance(expression, OpExpr) and expression.op in ("+", "or", "|", "&"):
-            yield from self.parts(expression.left, line)
-            yield from self.parts(expression.right, line)
+            yield from self.parts(expression.left, line, is_inner=True)
+            yield from self.parts(expression.right, line, is_inner=True)
         elif isinstance(expression, ConditionalExpr):
-            yield from self.parts(expression.if_expr, line)
-            yield from self.parts(expression.else_expr, line)
+            yield from self.parts(expression.if_expr, line, is_inner=True)
+            yield from self.parts(expression.else_expr, line, is_inner=True)
         elif not node:
             yield expression, line
 
@@ -112,6 +127,23 @@ class Written:
         items = self._items.get(node, [])
         return [(key, value) for before, key, value in items if start < before < line]
 
+    def given_items(
+        self, expression: Expression, line: int
+    ) -> Iterator[tuple[Expression, Expression]]:
+        """The keys and values that a function puts into a dict that it gets, or into each dict of
+        a list, before a line. The dict may have any other keys."""
+        node = _local(expression)
+        for one in [node, *self._loops.get(node, [])] if node else []:
+            if one in self._given and one not in self._assigned:
+                for before, key, value in self._items.get(one, []):
+                    if before < line:
+                        yield key, value
+
+    def removed(self, expression: Expression) -> set[str]:
+        """The keys that the function takes out of the dict."""
+        node = _local(expression)
+        return self._removed.get(node, set()) if node else set()
+
     def _is_plain(self, node: Node) -> bool:
         return len(self._assigned.get(node, [])) == 1 and node not in self._unclear
 
@@ -123,9 +155,12 @@ class Written:
                 if node := _local(statement.lvalue):
                     self._added.setdefault(node, []).append((statement.line, statement.rvalue))
             elif isinstance(statement, DelStmt) and isinstance(statement.expr, IndexExpr):
-                self._forget(statement.expr.base)
+                key = statement.expr.index
+                self._remove(statement.expr.base, key.value if isinstance(key, StrExpr) else None)
+            elif isinstance(statement, ExpressionStmt):
+                self._call(statement)
             elif isinstance(statement, ForStmt):
-                self._forget(statement.index)
+                self._loop(statement)
             elif isinstance(statement, WithStmt):
                 for target in filter(None, statement.target):
                     self._forget(target)
@@ -134,6 +169,7 @@ class Written:
             else:
                 function = statement.func if isinstance(statement, Decorator) else statement
                 if isinstance(function, FuncDef):
+                    self._given.update(one.variable for one in function.arguments)
                     self._read(function.body)
 
     def _assign(self, statement: AssignmentStmt) -> None:
@@ -146,6 +182,44 @@ class Written:
             elif isinstance(target, IndexExpr) and (node := _local(target.base)):
                 item = (statement.line, target.index, statement.rvalue)
                 self._items.setdefault(node, []).append(item)
+
+    def _call(self, statement: ExpressionStmt) -> None:
+        """Reads `values.update({…})`, `values.setdefault("name", …)` and `domain.append(…)`."""
+        call = statement.expr
+        callee = call.callee if isinstance(call, CallExpr) else None
+        node = _local(callee.expr) if isinstance(callee, MemberExpr) else None
+        if not isinstance(call, CallExpr) or not isinstance(callee, MemberExpr) or node is None:
+            return
+        items = self._items.setdefault(node, [])
+        if callee.name == "setdefault" and len(call.args) == 2:
+            items.append((statement.line, call.args[0], call.args[1]))
+        elif callee.name == "update":
+            for name, value in zip(call.arg_names, call.args, strict=True):
+                if isinstance(value, DictExpr) and name is None:
+                    items += [(statement.line, key, one) for key, one in value.items if key]
+                elif name is not None:
+                    key = StrExpr(name)
+                    key.set_line(value)
+                    items.append((statement.line, key, value))
+        elif callee.name in ("append", "extend") and len(call.args) == 1:
+            value = ListExpr(call.args) if callee.name == "append" else call.args[0]
+            self._added.setdefault(node, []).append((statement.line, value))
+
+    def _loop(self, statement: ForStmt) -> None:
+        self._forget(statement.index)
+        index, over = _local(statement.index), _local(statement.expr)
+        if index is None or index in self._given:
+            self._given.discard(index) if index else None
+        elif over:
+            self._given.add(index)
+            self._loops.setdefault(over, []).append(index)
+
+    def _remove(self, target: Expression, key: str | None) -> None:
+        node = _local(target)
+        if node and key is not None:
+            self._removed.setdefault(node, set()).add(key)
+        elif node:
+            self._unclear.add(node)
 
     def _forget(self, target: Expression) -> None:
         """Only running code knows what the variables hold."""

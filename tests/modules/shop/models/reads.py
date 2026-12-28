@@ -87,7 +87,7 @@ class Item(models.Model):
         reveal_type(self.env.uid)
         # > dict[Any, Any]
         reveal_type(self.env.context)
-        # > Any
+        # > base:res.company
         reveal_type(self.env.ref("base.main_company"))
         # > shop.item
         reveal_type(self.sudo().with_context(active_test=False).with_company(1))

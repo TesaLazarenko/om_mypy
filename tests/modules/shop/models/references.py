@@ -1,0 +1,61 @@
+# Copyright 2026 Taras Shabaranskyi
+# SPDX-License-Identifier: Apache-2.0
+
+from odoo import models
+
+
+class Referring(models.Model):
+    _name = "shop.referring"
+    _description = "Referring"
+
+    def _records(self, name: str):
+        # > shop.item
+        reveal_type(self.env.ref("shop.first"))
+        # > shop.item
+        reveal_type(self.env.ref("shop.second"))
+        # > base:res.company
+        reveal_type(self.env.ref("base.main_company"))
+        # > base:res.partner
+        reveal_type(self.env.ref("base.user_admin_res_partner"))
+        # > shop.item
+        reveal_type(self.env.ref("shop.first", raise_if_not_found=False))
+        # > base:res.groups | None
+        reveal_type(self.env.ref("shop_far.group", raise_if_not_found=False))
+        # > Any
+        reveal_type(self.env.ref(name))
+        self.env.ref("base.model_res_partner")
+        self.env.ref("shop.nothing", raise_if_not_found=False)
+        self.env.ref(f"shop.{name}")
+        self.env.ref("shop.made_here")
+
+    def _mistakes(self):
+        # ! Unknown XML id "shop.frist"; did you mean "shop.first"?  [odoo-xmlid]
+        self.env.ref("shop.frist")
+        # ! Unknown XML id "nowhere.zebra"  [odoo-xmlid]
+        self.env.ref("nowhere.zebra")
+        # ! XML id "shop.first" is a record of "shop.item", not of "res.groups"  [odoo-xmlid]
+        self.env.user.has_group("shop.first")
+        self.env.user.has_group("base.group_user")
+        self.env.user.has_group("shop_far.group")
+        # ! XML id "shop_far.far" belongs to the module "shop_far", which is not among the dependencies of "shop"  [odoo-depends]
+        self.env.ref("shop_far.far")
+        # ! XML id "shop.page" is a record of "ir.ui.view", not of "ir.actions."  [odoo-xmlid]
+        self.env["ir.actions.act_window"]._for_xml_id("shop.page")
+        self.env["ir.actions.act_window"]._for_xml_id("shop.open")
+
+    def _mixed(self):
+        mixed = {"item": self.env.ref("shop.first"), "count": 1, "names": {"a": self, "b": 1}}
+        # > Any
+        reveal_type(mixed["item"])
+        mixed["names"]["c"] = 2
+        # > Any
+        reveal_type(mixed.get("item"))
+        for name, value in mixed.items():
+            # > str
+            reveal_type(name)
+            # > Any
+            reveal_type(value)
+        for value in mixed.values():
+            value.anything()
+        for one in [self.env.ref("shop.first"), 1, "x"]:
+            one.anything()

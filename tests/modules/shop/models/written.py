@@ -37,6 +37,9 @@ class Order(models.Model):
     def create(self, vals_list: list[dict[str, Any]]) -> Self:
         for vals in vals_list:
             vals.pop("lines", None)
+            vals["own"] = 1
+            # ! Field "amount" of Odoo model "shop.order" is float and does not take "str"  [odoo-value]
+            vals["amount"] = "x"
         return super().create(vals_list)
 
     def copy(self, default: dict[str, Any] | None = None) -> Self:
@@ -44,6 +47,20 @@ class Order(models.Model):
         # > shop.order
         reveal_type(copied)
         return copied
+
+    def write(self, vals):
+        # ! Field "amount" of Odoo model "shop.order" is float and does not take "str"  [odoo-value]
+        vals.update({"amount": "x", "own": 1}, name="x")
+        # ! "zz" is not a key of the selection "state" (draft, sold)  [odoo-value]
+        vals.setdefault("state", "zz")
+        return super().write(vals)
+
+    def _no_dicts(self, number: int):
+        # ! Argument 1 to "write" has incompatible type "int"; expected "Mapping[str, Any]"  [arg-type]
+        self.write(number)
+        self.copy()
+        self.copy({"name": "x"})
+        self.create([{"name": "x"}])
 
     def go(self) -> Self:
         # ! Odoo model "shop.order" has no field "nope"  [odoo-field]
@@ -122,7 +139,13 @@ class Order(models.Model):
             self.create(one)
         popped = {"name": "x", "nope": 1}
         popped.pop("nope")
+        # ! Odoo model "shop.order" has no field "nope4"  [odoo-field]
+        popped.update(nope4=1)
         self.create(popped)
+        many = []
+        # ! Odoo model "shop.order" has no field "nope5"  [odoo-field]
+        many.append({"nope5": 1})
+        self.create(many)
         vals["nope"] = 1
         self.create(vals)
 

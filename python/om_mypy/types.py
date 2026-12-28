@@ -99,7 +99,7 @@ class Types:
     def written(self, tree: MypyFile) -> Written:
         """What a file writes; mypy checks one file at a time."""
         if self._written is None or self._written[0] is not tree:
-            self._written = (tree, Written(tree))
+            self._written = (tree, Written(tree, self.core.popped(tree.path)))
         return self._written[1]
 
     def viewer(self, file: str) -> str:

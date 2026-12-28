@@ -6,8 +6,9 @@
 use std::collections::{HashMap, HashSet};
 
 use ruff_python_ast::visitor::{self, Visitor};
-use ruff_python_ast::{CmpOp, Expr, ExprCompare, Stmt};
+use ruff_python_ast::{CmpOp, Expr, ExprCall, ExprCompare, Stmt};
 use ruff_python_parser::parse_module;
+use ruff_text_size::TextSize;
 
 /// An attribute in a file: the line, the column in bytes and the name.
 pub(crate) type Spot = (usize, usize, String);
@@ -21,6 +22,10 @@ pub(crate) struct Source {
     /// The texts that attributes are set to or compared with: `order.state = "draft"`,
     /// `order.state in ("draft", "sent")`.
     pub(crate) keys: HashMap<Spot, Vec<String>>,
+    /// Where a key leaves the variable of a dict, and the key: `vals.pop("name")`.
+    pub(crate) popped: Vec<Spot>,
+    /// The XML ids that the file refers to.
+    pub(crate) ids: HashSet<String>,
 }
 
 impl Source {
@@ -44,6 +49,16 @@ struct Reader {
 
 /// Calls that always ask.
 const QUESTIONS: [&str; 4] = ["hasattr", "getattr", "_get", "ensure_installed"];
+
+/// Calls whose first argument is an XML id or a list of groups.
+const REFERENCES: [&str; 6] = [
+    "ref",
+    "browse_ref",
+    "has_group",
+    "has_groups",
+    "user_has_groups",
+    "_for_xml_id",
+];
 
 /// The last name of the expression: `fields` of `self.fields`, `env` of `self.env["x"]`.
 fn last_name(expression: &Expr) -> Option<&str> {
@@ -104,14 +119,29 @@ impl Reader {
             Expr::StringLiteral(text) => Some(text.value.to_str().to_owned()),
             _ => None,
         });
-        let offset = attribute.range.start().to_usize();
+        let spot = self.spot(attribute.range.start(), attribute.attr.as_str());
+        self.found.keys.entry(spot).or_default().extend(texts);
+    }
+
+    fn spot(&self, start: TextSize, name: &str) -> Spot {
+        let offset = start.to_usize();
         let line = self.ends.partition_point(|end| *end < offset);
         let start = line
             .checked_sub(1)
             .and_then(|before| self.ends.get(before))
             .map_or(0, |end| end + 1);
-        let spot = (line + 1, offset - start, attribute.attr.to_string());
-        self.found.keys.entry(spot).or_default().extend(texts);
+        (line + 1, offset - start, name.to_owned())
+    }
+
+    fn pop(&mut self, call: &ExprCall) {
+        if let Expr::Attribute(function) = &*call.func
+            && function.attr.as_str() == "pop"
+            && let Expr::Name(owner) = &*function.value
+            && let Some(Expr::StringLiteral(key)) = call.arguments.args.first()
+        {
+            let spot = self.spot(owner.range.start(), key.value.to_str());
+            self.found.popped.push(spot);
+        }
     }
 
     fn compare(&mut self, compare: &ExprCompare) {
@@ -150,6 +180,7 @@ impl<'a> Visitor<'a> for Reader {
         match expression {
             Expr::Compare(compare) => self.compare(compare),
             Expr::Call(call) => {
+                self.pop(call);
                 let name = match &*call.func {
                     Expr::Name(name) => name.id.as_str(),
                     Expr::Attribute(attribute) => attribute.attr.as_str(),
@@ -159,6 +190,16 @@ impl<'a> Visitor<'a> for Reader {
                     Expr::Attribute(attribute) => holds_names(&attribute.value),
                     _ => false,
                 };
+                let first = call.arguments.args.first();
+                let id = first.filter(|_| REFERENCES.contains(&name));
+                let groups = call.arguments.find_keyword("groups").map(|one| &one.value);
+                for text in id.into_iter().chain(groups) {
+                    if let Expr::StringLiteral(text) = text {
+                        let ids = text.value.to_str().split(',');
+                        let ids = ids.map(|id| id.trim().trim_start_matches('!').to_owned());
+                        self.found.ids.extend(ids);
+                    }
+                }
                 if QUESTIONS.contains(&name) || (name == "get" && is_lookup(&call.func)) {
                     call.arguments.args.iter().for_each(|item| self.ask(item));
                 }

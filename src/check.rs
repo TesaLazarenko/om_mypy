@@ -9,9 +9,9 @@ use om_struct::{
 };
 use pyo3::prelude::*;
 use ruff_python_ast::{Expr, Stmt};
-use ruff_python_parser::parse_module;
+use ruff_python_parser::{parse_expression, parse_module};
 
-use crate::core::Core;
+use crate::core::{Core, GROUPS};
 use crate::domain::Place;
 use crate::field;
 use crate::names::{Walk, no_field, no_method, order_fields, walk};
@@ -49,11 +49,20 @@ impl Check<'_> {
         self.found
     }
 
-    fn add(&mut self, member: &MemberDefinitionRef<'_>, code: &'static str, message: String) {
+    /// Reports at the line where the member writes the name as a text.
+    fn add(
+        &mut self,
+        member: &MemberDefinitionRef<'_>,
+        code: &'static str,
+        name: &str,
+        message: String,
+    ) {
         let location = member.location();
+        let (line, column) =
+            place_of(member, name).unwrap_or_else(|| (location.line(), location.column()));
         self.found.push(Finding {
-            line: location.line(),
-            column: location.column(),
+            line,
+            column,
             code,
             message,
         });
@@ -119,7 +128,7 @@ impl Check<'_> {
             && let Some(comodel) = text("comodel_name")
             && let Some((code, message)) = self.core.missing_model(self.module, comodel)
         {
-            self.add(member, code, message);
+            self.add(member, code, comodel, message);
         }
         if let Some(path) = text("related") {
             self.path(member, "odoo-field", path);
@@ -128,6 +137,12 @@ impl Check<'_> {
             && let Some(name) = text("currency_field")
         {
             self.path(member, "odoo-field", name);
+        }
+        let groups = text("groups").unwrap_or_default().split(',');
+        for id in groups.map(|id| id.trim().trim_start_matches('!')) {
+            if let Some((code, message)) = self.core.missing_record(self.module, id, GROUPS) {
+                self.add(member, code, id, message);
+            }
         }
         let methods = ["compute", "inverse", "search", "group_expand", "selection"];
         for name in methods.into_iter().filter_map(text) {
@@ -146,16 +161,25 @@ impl Check<'_> {
             && let Some(inverse) = text("inverse_name")
             && let Lookup::Absent = comodel.field(inverse)
         {
-            self.add(member, "odoo-field", no_field(&comodel, inverse));
+            self.add(member, "odoo-field", inverse, no_field(&comodel, inverse));
         }
-        if let Some(Value::List(terms)) = argument(facts, "domain") {
-            let place = Place {
-                core: self.core,
-                view,
-                is_search: true,
+        let place = Place {
+            core: self.core,
+            view,
+            is_search: true,
+        };
+        let terms = match argument(facts, "domain") {
+            None => Vec::new(),
+            Some(Value::List(terms)) => terms.clone(),
+            Some(_) => written_domain(member),
+        };
+        for term in &terms {
+            let path = match term {
+                Value::Tuple(parts) | Value::List(parts) => parts.first().and_then(Value::as_str),
+                _ => None,
             };
-            for message in place.check(comodel, terms) {
-                self.add(member, "odoo-domain", message);
+            for message in place.check(comodel, std::slice::from_ref(term)) {
+                self.add(member, "odoo-domain", path.unwrap_or_default(), message);
             }
         }
     }
@@ -173,7 +197,7 @@ impl Check<'_> {
             {
                 if kind != "depends" && name.contains('.') {
                     let message = format!("Odoo ignores the dotted name \"{name}\" in api.{kind}");
-                    self.add(member, "odoo-field", message);
+                    self.add(member, "odoo-field", name, message);
                 } else {
                     self.path(member, "odoo-field", name);
                 }
@@ -210,7 +234,7 @@ impl Check<'_> {
 
     fn path(&mut self, member: &MemberDefinitionRef<'_>, code: &'static str, path: &str) {
         if let Walk::Missing(message) = walk(self.core, self.view, self.model, path) {
-            self.add(member, code, message);
+            self.add(member, code, path, message);
         }
     }
 
@@ -219,7 +243,7 @@ impl Check<'_> {
         if model.kind() != ModelKind::Abstract
             && let Lookup::Absent = model.member(name)
         {
-            self.add(member, "odoo-method", no_method(&model, name));
+            self.add(member, "odoo-method", name, no_method(&model, name));
         }
     }
 }
@@ -228,6 +252,59 @@ fn argument<'f>(facts: &'f FieldFacts, name: &str) -> Option<&'f Value> {
     let is_named = |argument: &&Argument| argument.name.as_deref() == Some(name);
     let found = facts.arguments().iter().find(is_named)?;
     Some(&found.value)
+}
+
+/// The line and the column in bytes where a member writes a text, alone or in a longer one.
+fn place_of(member: &MemberDefinitionRef<'_>, text: &str) -> Option<(u32, u32)> {
+    let extent = member.extent()?;
+    let written = extent.text().ok()?;
+    let find = |quoted: &str| {
+        (extent.start_line()..)
+            .zip(written.lines())
+            .filter(|(_, line)| !line.trim_start().starts_with('#'))
+            .find_map(|(number, line)| Some((number, line.find(quoted)?)))
+    };
+    let (line, column) = find(&format!("\"{text}\""))
+        .or_else(|| find(&format!("'{text}'")))
+        .or_else(|| find(text))?;
+    Some((line, u32::try_from(column).ok()?))
+}
+
+/// The terms of `domain="[…]"` and `domain=lambda self: […]`.
+fn written_domain(member: &MemberDefinitionRef<'_>) -> Vec<Value> {
+    let text = member.extent().and_then(|extent| extent.text().ok());
+    let text = text.unwrap_or_default();
+    let Ok(module) = parse_module(text.trim_start()) else {
+        return Vec::new();
+    };
+    let call = match module.syntax().body.first() {
+        Some(Stmt::Assign(assign)) => assign.value.as_call_expr(),
+        Some(Stmt::AnnAssign(assign)) => assign.value.as_deref().and_then(Expr::as_call_expr),
+        _ => None,
+    };
+    let domain = call.and_then(|call| call.arguments.find_keyword("domain"));
+    let terms = match domain.map(|keyword| &keyword.value) {
+        Some(Expr::Lambda(function)) => literal(&function.body),
+        Some(Expr::StringLiteral(text)) => parse_expression(text.value.to_str())
+            .map_or(Value::None, |found| literal(&found.syntax().body)),
+        _ => Value::None,
+    };
+    match terms {
+        Value::List(terms) => terms,
+        _ => Vec::new(),
+    }
+}
+
+/// The value of a literal; anything else is computed.
+fn literal(expression: &Expr) -> Value {
+    match expression {
+        Expr::StringLiteral(text) => Value::Str(text.value.to_str().into()),
+        Expr::BooleanLiteral(flag) => Value::Bool(flag.value),
+        Expr::NoneLiteral(_) => Value::None,
+        Expr::List(list) => Value::List(list.elts.iter().map(literal).collect()),
+        Expr::Tuple(tuple) => Value::Tuple(tuple.elts.iter().map(literal).collect()),
+        _ => Value::Computed("…".into()),
+    }
 }
 
 /// The texts that a statement such as `_rec_names_search = ["name", "code"]` assigns.

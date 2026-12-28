@@ -67,6 +67,7 @@ CODES = {
         "odoo-method": "Name of a method that does not exist",
         "odoo-domain": "Term of a domain that cannot work",
         "odoo-value": "Value that a field does not take",
+        "odoo-xmlid": "XML id of a record that no file of data creates",
     }.items()
 }
 

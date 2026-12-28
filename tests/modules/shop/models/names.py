@@ -33,21 +33,33 @@ class Names(models.Model):
     item_ids = fields.One2many("shop.item", "names_id")
     # ! Odoo model "shop.names" has no field "money_id"  [odoo-field]
     amount = fields.Monetary(currency_field="money_id")
-    kind = fields.Selection(selection="_kinds")
+    kind = fields.Selection(selection="_kinds", groups=".")
+    far_id = fields.Many2one(
+        "shop.item",
+        # ! Odoo model "shop.item" has no field "nope"; did you mean "note"?  [odoo-domain]
+        domain="[('nope', '=', kind), ('id', 'in', item_ids)]",
+    )
+    farther_id = fields.Many2one(
+        "shop.item",
+        # ! Odoo model "shop.item" has no field "nope"; did you mean "note"?  [odoo-domain]
+        domain=lambda self: [("nope", "=", self.env.uid)],
+        # ! Unknown XML id "base.group_usr"; did you mean "base.group_user"?  [odoo-xmlid]
+        groups="base.group_system,!base.group_usr",
+    )
 
-    @api.depends("title", "item_id.nope")
     # ! Odoo model "shop.item" has no field "nope"; did you mean "note"?  [odoo-field]
+    @api.depends("title", "item_id.nope")
     def _compute_size(self):
         self.size = self.other_size = 1
 
-    @api.constrains("title", "nope")
     # ! Odoo model "shop.names" has no field "nope"  [odoo-field]
+    @api.constrains("title", "nope")
     def _check_title(self):
         # > shop.names
         reveal_type(self)
 
-    @api.onchange("item_id.name")
     # ! Odoo ignores the dotted name "item_id.name" in api.onchange  [odoo-field]
+    @api.onchange("item_id.name")
     def _onchange_item(self):
         pass
 

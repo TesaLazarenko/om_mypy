@@ -42,11 +42,12 @@ sale_order.py:19: error: Odoo model "res.partner" has no attribute "emial"; did 
 |---|---|
 | `attr-defined` | the model has no such field or method |
 | `odoo-model` | the model does not exist, or Odoo does not load the file with its class or loads it too late |
-| `odoo-depends` | the model belongs to a module that is not among the dependencies |
+| `odoo-depends` | the model, or the record with an XML id, belongs to a module that is not among the dependencies |
 | `odoo-field` | a wrong name of a field in a text: `related`, `depends`, `constrains`, `onchange`, `_order`, `mapped`, `create`, `write`… |
 | `odoo-method` | a wrong name of a method in `compute`, `inverse`, `search`, `selection`, `group_expand` |
-| `odoo-domain` | a term of a domain that cannot work: the operator, the path, a field without search |
-| `odoo-value` | the field does not take such a value, or a `Selection` has no such key |
+| `odoo-domain` | a term of a domain that cannot work: the operator, the path, a field without search, the id of a record of another model |
+| `odoo-value` | the field does not take such a value, the id is of a record of another model, or a `Selection` has no such key |
+| `odoo-xmlid` | an XML id that no file of data creates, or a record of another model: `env.ref`, `has_group`, `groups=`, `_for_xml_id` |
 
 All other messages are the usual ones of mypy: wrong arguments of methods, types that do not fit, `None` where nobody
 expects it. Messages are switched off as always: `# type: ignore[odoo-field]` or `disable_error_code` in the settings.
@@ -121,7 +122,8 @@ An empty field reads as `False` in Odoo, so an optional text field has the type 
 
 ## What it does not know
 
-- **`env.ref("…")`** gives `Any`: only XML and CSV tell the model of the record, and the plugin reads only Python.
+- **XML ids made at run time** (`env.ref(f"account.{company.id}_tax")`) give `Any`. The plugin finds the others in the
+  XML and CSV files that the manifest lists. It does not check these files themselves.
 - **Fields from the database** and Odoo Studio (`x_…`) are unknown: the code does not have them.
 - **A dict in a variable.** After `vals = {"name": "x"}` mypy takes all values for texts and objects to
   `vals["price"] = 1`. The annotation `vals: dict[str, Any] = {…}` helps.

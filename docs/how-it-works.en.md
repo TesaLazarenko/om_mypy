@@ -47,9 +47,23 @@ calls such a method still gets their own records.
 
 **Domains and values.** Names are checked in dicts, lists and domains written in a call or an assignment, also in
 `Command.create({…})`, `[… for … in …]` and in the parts of a sum. When a call gets a local variable, the plugin takes
-what was written into it before: the value of the only assignment, what `+=` and `values["name"] = …` add.
+what was written into it before: the value of the only assignment, what `+=`, `values["name"] = …`, `update`,
+`setdefault`, `append` and `extend` add. In `create` and `write` themselves the values that the method puts into `vals`
+before `super()` are checked too; unknown keys are allowed there, because another module may take them out. A message
+shows the line where the name is written.
 
 **Extra keys.** A key that `create`, `write`, `copy` or `new` of the model takes out with `pop("…")` need not be a field.
+
+**Ids of records.** To mypy `user.id` is just a number. The plugin remembers whose it is, so `{"partner_id": user.id}`,
+`(6, 0, user.ids)` and `("partner_id", "=", user.id)` are mistakes. This is not about models that take ids from tables of
+others (`_auto = False`, the actions `ir.actions.*`) and methods of abstract models.
+
+**XML ids.** `src/data.rs` reads the files in `data` and `demo` of the manifest of a module when somebody refers to its
+records. So `env.ref("base.main_company")` gives records of `res.company`. With `raise_if_not_found=False` the type has
+`None` only if the module of the record is not among the dependencies. The plugin also knows the records that Odoo itself
+creates: `model_…`, `field_…`, `module_…`, records of parents in `_inherits`. If the data does not have an id, but its
+name is written in quotes in the module of the record or in the module that refers to it, the plugin says nothing: code
+may create the record. A group of a module that is not a dependency is no mistake: for Odoo nobody is in it.
 
 **What is missing.** mypy asks about a name that the classes lack through `__getattr__`. The plugin reports a mistake only
 when `om_struct` is sure that there is no such name. The models that inherit an abstract model may have the name: then
@@ -59,8 +73,9 @@ the plugin says nothing.
 
 Every file depends on the packages of the modules that its module depends on, and a fingerprint of the structure of the
 module is a part of the data of the cache. It includes what is known outside of the dependencies about the names in the
-files of the module: which module has a model, and which models that inherit an abstract one have such a name. When a dependency gets a field, mypy checks the files that see it even if they
-have not changed themselves.
+files of the module: which module has a model, which models that inherit an abstract one have such a name, and the models
+of the records that the files refer to with XML ids. When a dependency gets a field, mypy checks the files that see it
+even if they have not changed themselves.
 
 `dmypy` works the same way: before a check the plugin reads the sources again if some file is newer than what it knows.
 The command `om-mypy` does not start the daemon, because `dmypy` does not support `--follow-imports=silent`: it would show
@@ -76,13 +91,15 @@ all functions and decorators (`http.route`, `ormcache`, `users`) as annotated wi
 
 | What is missing | Why |
 |---|---|
-| the model of the record in `env.ref("…")` | only XML and CSV know it |
+| the model of a record whose XML id is made at run time | the sources do not have the id |
+| changes of XML for a running `dmypy` | the daemon watches only Python files; `dmypy restart` helps |
+| mistakes in XML and CSV files themselves | mypy checks only Python |
 | fields `x_…` and methods replaced at run time | the sources do not have them |
 | types of values in `read` and `search_read` | a row is `dict[str, Any]`, because names of fields are often computed |
 | attributes made with `setattr` | the name is known only at run time |
 | values that change their type: `total = False`, then `total = 5` | mypy decides that; an annotation helps |
-| names in a variable that is assigned several times or from which something is removed | only running code shows what it holds in the call |
-| names added with `append` and `update` | the same |
+| names in a variable that is assigned several times or whose keys are removed through a variable | only running code shows what it holds in the call |
+| values of a dict or a list that holds different things: `{"item": record, "count": 1}` | they share only the type `object`, with which nothing can be done, so the plugin reads them as `Any` |
 | `super().x()` after `hasattr(super(), "x")` | mypy does not connect such a check with the call |
 | the global `env` in scripts for `odoo shell` | the file does not define it; `# type: ignore` helps |
 | a check on modules of Enterprise | their code is closed; the rules are the same, but the plugin has not been run on it |

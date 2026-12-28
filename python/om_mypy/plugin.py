@@ -172,13 +172,17 @@ class OdooPlugin(Plugin):
         return methods.route if fullname in ROUTES else None
 
     def get_method_hook(self, fullname: str) -> Callable[[MethodContext], Type] | None:
+        if fullname in COLLECTIONS:
+            return methods.mixed
         if not fullname.startswith("odoo."):
             return None
         owner, _, name = fullname.rpartition(".")
         if name in ("__getitem__", "get") and owner in ENVIRONMENTS:
             return partial(methods.environment_item, self.types)
-        if name == "ref" and owner in ENVIRONMENTS:
-            return methods.any_result
+        if (name == "ref" and owner in ENVIRONMENTS) or name == "browse_ref":
+            return partial(methods.reference, self.types)
+        if name == "ref" and owner.startswith("odoo.tests."):
+            return partial(methods.reference_id, self.types)
         if name == "__getitem__" and _is_environment(owner):
             return partial(methods.registry_item, self.types)
         if name in CONVERSIONS and owner.startswith(FIELDS):
@@ -192,6 +196,15 @@ class OdooPlugin(Plugin):
             owner.startswith("odoo.addons.") and self.types.model_of(owner) is not None
         )
 
+
+# Methods that give what a collection holds.
+COLLECTIONS = {
+    *(f"builtins.list.{name}" for name in ("__getitem__", "__iter__", "pop")),
+    *(
+        f"builtins.dict.{name}"
+        for name in ("__getitem__", "get", "items", "pop", "setdefault", "values")
+    ),
+}
 
 # The core that the command has made for its own needs, for the first plugin.
 ready: Core | None = None

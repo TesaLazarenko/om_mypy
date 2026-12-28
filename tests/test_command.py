@@ -89,6 +89,19 @@ def change_asked(project: Project) -> None:
     project.edit("shop_ext/models/item.py", "extra = fields.Integer()", "extra2 = fields.Integer()")
 
 
+def change_record(project: Project) -> None:
+    project.edit("shop/data/shop.xml", 'id="first"', 'id="primary"')
+
+
+def change_list_of_files(project: Project) -> None:
+    project.edit("shop/__manifest__.py", '"data/shop.item.csv"', "")
+
+
+def lend_record(project: Project) -> None:
+    """Another module creates the record that `shop` lacks."""
+    project.edit("shop_far/far.xml", 'id="far"', 'id="shop.frist"')
+
+
 def remove_module(project: Project) -> None:
     (project.root / "shop_far").rename(project.root.parent / "elsewhere")
 
@@ -108,6 +121,9 @@ CHANGES = [
     rename_outside,
     change_taken_out,
     change_asked,
+    change_record,
+    change_list_of_files,
+    lend_record,
     remove_module,
 ]
 
@@ -256,7 +272,12 @@ def test_commands_can_run_at_the_same_time(project: Project) -> None:
     started = [project.start(name) for name in ("shop", "shop_ext", "shop_far", "shop")]
     ended = [process.communicate() for process in started]
     assert all(errors == "" for _, errors in ended)
-    assert messages(ended[0][0]) == messages(ended[3][0])
+    # When several commands create the cache at once, mypy may do without it in one of them.
+    first, last = (
+        [line for line in messages(output) if not line.startswith("mypy: note: ")]
+        for output in (ended[0][0], ended[3][0])
+    )
+    assert first == last
 
 
 def test_the_settings_of_the_project_are_used(project: Project) -> None:
