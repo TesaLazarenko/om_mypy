@@ -333,7 +333,8 @@ def result(types: Types, name: str, ctx: MethodContext) -> Type:
     if name == "_read_group" and model:
         return _groups(place, model, receiver, ctx)
     known = types.core.result_of(name)
-    if not known or not _is_loose(types, default):
+    is_flag = known == "true" and get_proper_type(default) == types.named("bool")
+    if not known or not (is_flag or _is_loose(types, default)):
         return types.lift(place.file, default)
     if known == "records":
         return receiver

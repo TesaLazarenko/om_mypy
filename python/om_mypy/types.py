@@ -105,6 +105,11 @@ class Types:
         """The type behind a name that the core uses."""
         if name == "ids":
             return self.generic("builtins.list", self.named("int"))
+        if name == "true":  # Suits both `bool` and `Literal[True]`; a variable with it is a `bool`.
+            flag = self.named("bool")
+            if isinstance(flag, Instance):
+                flag = flag.copy_modified(last_known_value=LiteralType(True, flag))
+            return flag
         for full_name in _CLASSES.get(name, ()):
             if info := self.info(full_name):
                 return Instance(info, [any_type() for _ in info.type_vars])

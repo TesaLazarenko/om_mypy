@@ -1,6 +1,8 @@
 # Copyright 2026 Taras Shabaranskyi
 # SPDX-License-Identifier: Apache-2.0
 
+import typing
+
 from odoo import api, fields, models
 
 
@@ -20,7 +22,7 @@ class OldApi(models.Model):
         return records
 
     def write(self, vals):
-        # > bool
+        # > Literal[True]?
         reveal_type(super().write(vals))
         return super().write(vals)
 
@@ -33,5 +35,11 @@ class OldApi(models.Model):
         reveal_type(self.copy())
         # > shop.old.api
         reveal_type(self.exists().ensure_one())
-        # > bool
+        # > Literal[True]
         reveal_type(self.unlink())
+        done = self.write({})
+        done = False
+        return done
+
+    def unlink(self) -> "typing.Literal[True]":
+        return super().unlink()

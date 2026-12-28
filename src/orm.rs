@@ -38,7 +38,8 @@ pub(crate) fn result_of(method: &str) -> Option<&'static str> {
         name if SAME_RECORDS.contains(&name) => "records",
         "__getitem__" => "item",
         "search_count" | "__len__" => "int",
-        "write" | "unlink" | "__bool__" | "__contains__" => "bool",
+        "write" | "unlink" => "true",
+        "__bool__" | "__contains__" => "bool",
         _ => return None,
     })
 }
