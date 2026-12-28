@@ -1,0 +1,88 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright 2026 Taras Shabaranskyi
+     SPDX-License-Identifier: Apache-2.0 -->
+<odoo>
+    <record id="third" model="shop.item">
+        <field name="name">Third</field>
+        <field name="name@uk">Третій</field>
+        <field name="state">sold</field>
+        <field name="partner_id" ref="base.main_partner"/>
+        <field name="tag_ids" eval="[(4, ref('some_tag'))]"/>
+    </record>
+    <record id="some_tag" model="shop.tag">
+        <field name="name">Tag</field>
+    </record>
+    <record id="wrong" model="shop.item">
+        <!-- ! Odoo model "shop.item" has no field "nam"; did you mean "name"?  [odoo-field] -->
+        <field name="nam">Wrong</field>
+        <!-- ! "gone" is not a key of the selection "state" (draft, sold)  [odoo-value] -->
+        <field name="state">gone</field>
+        <!-- ! Records of "res.partner" are wanted here, not ids of "shop.tag"  [odoo-xmlid] -->
+        <field name="partner_id" ref="some_tag"/>
+        <!-- ! Unknown XML id "shop.no_such_thing"  [odoo-xmlid] -->
+        <field name="tag_ids" eval="[(4, ref('no_such_thing'))]"/>
+        <field name="unknown">1</field> <!-- type: ignore -->
+    </record>
+    <!-- ! Unknown Odoo model "shop.itme"; did you mean "shop.item"?  [odoo-model] -->
+    <record id="lost" model="shop.itme"/>
+    <record id="item_form" model="ir.ui.view">
+        <field name="name">shop.item.form</field>
+        <field name="model">shop.item</field>
+        <field name="arch" type="xml">
+            <form>
+                <button name="sell" type="object"/>
+                <!-- ! Odoo model "shop.item" has no method "sel"; did you mean "sell"?  [odoo-method] -->
+                <button name="sel" type="object"/>
+                <button name="%(open)d" type="action"/>
+                <!-- ! Unknown XML id "shop.opn"; did you mean "shop.open"?  [odoo-xmlid] -->
+                <button name="%(opn)d" type="action"/>
+                <field name="state" invisible="mood == 'bad' and parent.x or uid == 1"/>
+                <!-- ! Odoo model "shop.item" has no field "mod"; did you mean "mood"?  [odoo-field] -->
+                <field name="price" invisible="mod == 'bad'"/>
+                <!-- ! Odoo model "shop.tag" has no field "price"  [odoo-domain] -->
+                <field name="tag_ids" domain="[('price', '=', 1)]"/>
+                <field name="child_ids">
+                    <list>
+                        <field name="code"/>
+                        <!-- ! Odoo model "shop.item" has no field "cod"; did you mean "code"?  [odoo-field] -->
+                        <field name="cod"/>
+                    </list>
+                </field>
+                <!-- ! Unknown XML id "shop.managers"  [odoo-xmlid] -->
+                <field name="day" groups="shop.managers"/>
+            </form>
+        </field>
+    </record>
+    <record id="item_form_part" model="ir.ui.view">
+        <field name="model">shop.item</field>
+        <field name="inherit_id" ref="item_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='child_ids']/list" position="inside">
+                <field name="sequence"/>
+            </xpath>
+            <field name="tag_ids" position="after">
+                <field name="mood"/>
+                <!-- ! Odoo model "shop.item" has no field "zzz"  [odoo-field] -->
+                <field name="zzz"/>
+            </field>
+        </field>
+    </record>
+    <record id="item_search" model="ir.ui.view">
+        <field name="model">shop.item</field>
+        <field name="arch" type="xml">
+            <search>
+                <filter name="sold" domain="[('state', '=', 'sold')]"/>
+                <!-- ! "done" is not a key of the selection "state" (draft, sold)  [odoo-domain] -->
+                <filter name="done" domain="[('state', '=', 'done')]"/>
+                <filter name="day" context="{'group_by': 'day:month'}"/>
+                <!-- ! Odoo model "shop.item" has no field "date"  [odoo-field] -->
+                <filter name="date" context="{'group_by': 'date:month'}"/>
+            </search>
+        </field>
+    </record>
+    <menuitem id="root" name="Shop" action="open"/>
+    <!-- ! XML id "shop.open" is a record of "ir.actions.act_window", not of "ir.ui.menu"  [odoo-xmlid] -->
+    <menuitem id="lower" name="Lower" parent="open"/>
+    <!-- ! Odoo model "shop.item" has no method "sel"; did you mean "sell"?  [odoo-method] -->
+    <function model="shop.item" name="sel"/>
+</odoo>

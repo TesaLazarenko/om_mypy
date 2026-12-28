@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import sys
 from collections.abc import Callable
-from functools import partial
+from functools import cached_property, partial
 
 from mypy.nodes import Import, ImportAll, ImportFrom, MypyFile
 from mypy.options import Options
@@ -68,16 +68,15 @@ class OdooPlugin(Plugin):
         # without annotations where they are.
         options.untyped_calls_exclude.append("odoo")
         self.types = Types(self.core, self.lookup_fully_qualified, options)
+        report(options)
 
     def get_additional_deps(self, file: MypyFile) -> list[tuple[int, str, int]]:
         if self.types.is_daemon and self.core.refresh(file.path):
             self.types.forget()
         module = self.core.module_of(file.fullname)
-        is_odoo = file.fullname == "odoo" or file.fullname.startswith("odoo.")
-        is_foreign = is_odoo and not (module and self.core.is_checked(module))
-        if self.types.is_strict and is_foreign:
+        if self.types.is_strict and self._is_foreign(file.fullname):
             classes.annotate(self.types, file)
-        if file.fullname == "odoo.tools" and self.core.version == "20.0":
+        if self._has_moved_cache(file.fullname):
             return classes.import_moved_cache(file)
         if module is None or not _uses_odoo(file):
             return []
@@ -91,12 +90,32 @@ class OdooPlugin(Plugin):
         if ctx.id != "odoo" and not ctx.id.startswith("odoo."):
             return None
         module = self.core.module_of(ctx.id)
+        # mypy reads a cached file again without a word to plugins when only a neighbour of it has
+        # changed, and what `get_additional_deps` does to the file is lost.
+        is_changed = self._has_moved_cache(ctx.id) or (
+            self.types.is_strict and self._is_foreign(ctx.id)
+        )
         return [
             om_mypy.__version__,
             self.core.version,
             module and self.core.fingerprint(module),
             self.types.is_strict,
+            is_changed and self._sources,
         ]
+
+    @cached_property
+    def _sources(self) -> str:
+        """Differs when a file of Odoo itself changes."""
+        return str(stamp(find().odoo, [], ["py"]))
+
+    def _is_foreign(self, name: str) -> bool:
+        """Whether a module of Python is of Odoo and not of the modules that are checked."""
+        module = self.core.module_of(name)
+        is_odoo = name == "odoo" or name.startswith("odoo.")
+        return is_odoo and not (module and self.core.is_checked(module))
+
+    def _has_moved_cache(self, name: str) -> bool:
+        return name == "odoo.tools" and self.core.version == "20.0"
 
     def get_type_analyze_hook(self, fullname: str) -> Callable[[AnalyzeTypeContext], Type] | None:
         module = fullname.rpartition(".")[0]
@@ -211,6 +230,11 @@ COLLECTIONS = {
 
 # The core that the command has made for its own needs, for the first plugin.
 ready: Core | None = None
+
+
+def report(options: Options) -> None:
+    """The command shows the mistakes in data files here: only a plugin sees all settings of mypy,
+    and mypy itself tells about files of Python only."""
 
 
 # The data files when a daemon began; without a daemon nobody asks.

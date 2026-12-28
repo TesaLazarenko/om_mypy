@@ -14,17 +14,25 @@ import json
 import os
 import re
 import sys
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import replace
+from functools import partial
 from mmap import mmap
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from om_mypy import __version__
 from om_mypy._native import Core
 from om_mypy.config import VARIABLE, ConfigError, find
-from om_mypy.remembered import Known, Remembered, key_of, recall, remember
+from om_mypy.remembered import DATA, Known, Remembered, key_of, recall, remember
+
+if TYPE_CHECKING:  # The first import of mypy waits for nothing else.
+    from mypy.options import Options
 
 # A section of mypy in one of its files: `[mypy]`, `[mypy-odoo.*]`, `[[tool.mypy.overrides]]`.
+FOUND = re.compile(r"Found (\d+) errors? in (\d+) files? \((.*)\)\n")
+SUCCESS = re.compile(r"Success: no issues found in (.*)\n")
+DATA_ERROR = re.compile(rf"(?P<file>.+\.({'|'.join(DATA)})):\d+: error: ")
 SECTION = re.compile(r"^\[+(tool\.)?mypy[\].-]", re.MULTILINE)
 HELP = """usage: om-mypy [module ...] [-- option of mypy ...]
 
@@ -62,8 +70,12 @@ def main() -> int:
     os.close(writer)
     try:
         with os.fdopen(reader, encoding="utf-8") as output:
+            wrong: list[str] = []  # The data file of every mistake in one.
             for line in output:
-                print(_real(line, root), end="", flush=True)
+                shown = _summary(_real(line, root), wrong)
+                if error := DATA_ERROR.match(shown):
+                    wrong.append(error["file"])
+                print(shown, end="", flush=True)
     except BrokenPipeError:  # `om-mypy | head`
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         return 1
@@ -97,11 +109,12 @@ def _check(root: Path, asked: list[str], options: list[str], is_broken: mmap) ->
         if core:
             pool.submit(core.prepare)
             own, broken, unavailable = laid = core.lay_out(root)
-            answers = pool.submit(remember, root, key, core, laid)
+            answers = pool.submit(remember, root, key, core, laid, asked)
         elif known:
             own, broken, unavailable = known.own, known.broken, known.unavailable
             answers = pool.submit(lambda: known)
         plugin.ready = Remembered(root, answers, read, core).as_core()
+        plugin.report = partial(_report, root, answers, is_broken)
     except (ConfigError, ValueError, OSError) as error:
         print(f"om-mypy: {error}", file=sys.stderr)
         return 2
@@ -165,6 +178,36 @@ def _real(line: str, root: Path) -> str:
         return line
     real = (root / "odoo" / "addons" / inside.parts[0]).resolve().joinpath(*inside.parts[1:])
     return _shown(f"{real}{colon}{rest}")
+
+
+def _report(root: Path, answers: Future[Known], is_broken: mmap, options: Options) -> None:
+    """Shows the mistakes in data files, as the settings of mypy want."""
+    for module, file, line, code, message in answers.result().mistakes:
+        settings = options.clone_for_module(f"odoo.addons.{module}")
+        if settings.ignore_errors or code in {one.code for one in settings.disabled_error_codes}:
+            continue
+        is_broken[0] = 1
+        path = _shown(str((root / "odoo" / "addons" / module).resolve() / file))
+        if options.output == "json":
+            place = {"file": path, "line": line, "column": 0, "end_line": line, "end_column": 0}
+            about = {"message": message, "hint": None, "code": code, "severity": "error"}
+            print(json.dumps(place | about))
+        else:
+            print(f"{path}:{line}: error: {message}  [{code}]")
+    sys.stdout.flush()
+
+
+def _summary(line: str, wrong: list[str]) -> str:
+    """The last line of mypy with the mistakes in data files."""
+    if wrong and (found := FOUND.fullmatch(line)):
+        errors, files, checked = int(found[1]), int(found[2]), found[3]
+    elif wrong and (found := SUCCESS.fullmatch(line)):
+        errors, files, checked = 0, 0, f"checked {found[1]}"
+    else:
+        return line
+    errors, files = errors + len(wrong), files + len(set(wrong))
+    several = "s" * (errors != 1), "s" * (files != 1)
+    return f"Found {errors} error{several[0]} in {files} file{several[1]} ({checked})\n"
 
 
 def _shown(message: str) -> str:

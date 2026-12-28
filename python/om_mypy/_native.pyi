@@ -15,6 +15,12 @@ class Finding:
     code: str
     message: str
 
+class DataFinding:
+    file: str
+    line: int
+    code: str
+    message: str
+
 class FieldType:
     kind: str
     value: str
@@ -67,6 +73,7 @@ class Core:
         self, module: str, model: str, path: str, spot: tuple[int, int, str]
     ) -> list[str]: ...
     def is_asked(self, path: str, name: str) -> bool: ...
+    def check_data(self, module: str) -> list[DataFinding]: ...
     def check_class(self, class_: str) -> list[Finding]: ...
     def check_domain(
         self, module: str, model: str, method: str, terms: list[object]

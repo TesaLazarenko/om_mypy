@@ -37,6 +37,8 @@ class Known:
     names: list[str]
     # The fingerprints of the modules that a run has met, and whether they are checked.
     modules: dict[str, tuple[str, bool]]
+    # The mistakes in the data files of the modules that are checked.
+    mistakes: list[tuple[str, str, int, str, str]]
 
     def save(self, root: Path) -> None:
         """Leaves the answers for the next run."""
@@ -62,12 +64,21 @@ def recall(root: Path, key: list[object]) -> Known | None:
 
 
 def remember(
-    root: Path, key: list[object], core: Core, laid: tuple[list[str], list[str], dict[str, str]]
+    root: Path,
+    key: list[object],
+    core: Core,
+    laid: tuple[list[str], list[str], dict[str, str]],
+    asked: list[str],
 ) -> Known:
     """Asks the core for the answers and leaves them for the next run."""
     links, python = _laid(root), list(core.python)
     names, modules = core.module_names(), core.fingerprints()
-    known = Known(key, links, core.version, python, *laid, names, modules)
+    mistakes = [
+        (module, one.file, one.line, one.code, one.message)
+        for module in asked or laid[0]
+        for one in core.check_data(module)
+    ]
+    known = Known(key, links, core.version, python, *laid, names, modules, mistakes)
     known.save(root)
     return known
 

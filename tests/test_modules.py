@@ -18,7 +18,9 @@ import pytest
 from conftest import VERSIONS, Project
 from om_mypy._native import Core
 
-COMMENT = re.compile(r"\s*# (?P<versions>(?:\d\d )*)(?P<sign>[>!]) (?P<text>.*)")
+COMMENT = re.compile(
+    r"\s*(#|<!--) (?P<versions>(?:\d\d )*)(?P<sign>[>!]) (?P<text>.*?)(?P<end> -->)?"
+)
 MESSAGE = re.compile(r"(?P<file>[^:]+):(?P<line>\d+): (?:error|note): (?P<text>.*)")
 REVEALED = re.compile(r'Revealed type is "(.*)"')
 CLASS = re.compile(r"odoo\.addons\.(\w+)[\w.]*")
@@ -28,8 +30,16 @@ Answers = dict[tuple[str, int], list[str]]
 
 def expected(root: Path, version: str) -> Answers:
     """The comments of all files, by the lines that they are about."""
-    found: Answers = {}
-    for path in sorted(root.glob("shop*/**/*.py")):
+    found: Answers = {
+        # Neither a table nor a file that is not there can have comments.
+        ("shop/data/shop.tag.csv", 1): [
+            '! Odoo model "shop.tag" has no field "colour"  [odoo-field]'
+        ],
+        ("shop/data/gone.xml", 1): [
+            "! The manifest lists this file, but there is none  [odoo-data]"
+        ],
+    }
+    for path in sorted([*root.glob("shop*/**/*.py"), *root.glob("shop*/**/*.xml")]):
         waiting: list[str] = []
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             if comment := COMMENT.fullmatch(line):

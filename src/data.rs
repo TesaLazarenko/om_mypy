@@ -18,7 +18,8 @@ pub(crate) type Records = HashMap<String, String>;
 const LISTS: [&str; 5] = ["data", "demo", "init_xml", "update_xml", "demo_xml"];
 
 /// Names of ids that Odoo itself gives to records about modules, models and fields.
-const REFLECTED: [(&str, &str); 6] = [
+const REFLECTED: [(&str, &str); 7] = [
+    ("module_category_", "ir.module.category"),
     ("module_", "ir.module.module"),
     ("model_inherit__", "ir.model.inherit"),
     ("model_", "ir.model"),
@@ -93,7 +94,7 @@ fn read_some(module: &str, directory: &Path, is_read: impl Fn(&str) -> bool) -> 
     found
 }
 
-fn listed(directory: &Path) -> Vec<String> {
+pub(crate) fn listed(directory: &Path) -> Vec<String> {
     let text = fs::read_to_string(directory.join("__manifest__.py")).unwrap_or_default();
     let code = text.lines().filter(|line| !line.starts_with('#'));
     let code = code.collect::<Vec<_>>().join("\n");
@@ -135,12 +136,15 @@ fn full(module: &str, id: &str) -> String {
     }
 }
 
-fn read_xml(module: &str, text: &str, found: &mut Records) {
-    let options = ParsingOptions {
+pub(crate) fn options<'t>() -> ParsingOptions<'t> {
+    ParsingOptions {
         allow_dtd: true,
         ..ParsingOptions::default()
-    };
-    let Ok(document) = Document::parse_with_options(text, options) else {
+    }
+}
+
+fn read_xml(module: &str, text: &str, found: &mut Records) {
+    let Ok(document) = Document::parse_with_options(text, options()) else {
         return;
     };
     for node in document.descendants().filter(Node::is_element) {
@@ -175,30 +179,35 @@ fn read_sql(text: &str, found: &mut Records) {
 /// The column `id` of a file with a header.
 fn csv_ids(text: &str) -> Vec<String> {
     let mut rows = rows(text).into_iter();
-    let header = rows.next().unwrap_or_default();
+    let (_, header) = rows.next().unwrap_or_default();
     let Some(at) = header.iter().position(|name| name.trim() == "id") else {
         return Vec::new();
     };
-    rows.filter_map(|row| row.into_iter().nth(at))
+    rows.filter_map(|(_, row)| row.into_iter().nth(at))
         .filter(|id| !id.is_empty())
         .collect()
 }
 
-fn rows(text: &str) -> Vec<Vec<String>> {
-    let mut rows = vec![vec![String::new()]];
+/// The rows of a table with the lines at which they begin.
+pub(crate) fn rows(text: &str) -> Vec<(u32, Vec<String>)> {
+    let mut rows = vec![(1, vec![String::new()])];
     let mut is_quoted = false;
+    let mut line = 1;
     for character in text.trim_start_matches('\u{feff}').chars() {
+        if character == '\n' {
+            line += 1;
+        }
         match character {
             '"' => is_quoted = !is_quoted,
             '\r' if !is_quoted => {}
-            '\n' if !is_quoted => rows.push(vec![String::new()]),
+            '\n' if !is_quoted => rows.push((line, vec![String::new()])),
             ',' if !is_quoted => {
-                if let Some(row) = rows.last_mut() {
+                if let Some((_, row)) = rows.last_mut() {
                     row.push(String::new());
                 }
             }
             _ => {
-                if let Some(cell) = rows.last_mut().and_then(|row| row.last_mut()) {
+                if let Some(cell) = rows.last_mut().and_then(|(_, row)| row.last_mut()) {
                     cell.push(character);
                 }
             }

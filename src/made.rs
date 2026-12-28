@@ -36,6 +36,10 @@ pub(crate) fn is_made(directory: &Path, id: &str, is_strange: bool) -> bool {
         let text = fs::read_to_string(file).unwrap_or_default();
         let is_code = file.extension().is_some_and(|end| end == "py");
         let is_maker = MAKERS.iter().any(|maker| text.contains(maker));
+        let is_xml = file.extension().is_some_and(|end| end == "xml");
+        if is_xml {
+            return declares(&text, name);
+        }
         is_named(&text, name, is_maker || is_strange || !is_code)
             || (is_strange && creates_module(&text, owner))
             || (is_code
@@ -57,7 +61,7 @@ fn is_named(text: &str, name: &str, makes: bool) -> bool {
         let id = before.trim_end_matches(|one| is_part(one) || one == '.');
         let is_used = || {
             let start = id.trim_end_matches(['"', '\'']);
-            start.ends_with("ref(") || start.ends_with("ref=")
+            start.ends_with("ref(")
         };
         let line = before.rsplit('\n').next().unwrap_or_default();
         !line.trim_start().starts_with('#')
@@ -65,6 +69,25 @@ fn is_named(text: &str, name: &str, makes: bool) -> bool {
             && (before.is_empty()
                 || before.ends_with(['"', '\'', '\n'])
                 || (before.ends_with('.') && makes && !is_used()))
+    })
+}
+
+/// Whether an XML file has a record with the name.
+fn declares(text: &str, name: &str) -> bool {
+    // `<record id="…"` and `eval="[{'xml_id': '…'}]"` for `_update_xmlids`.
+    let is_place = |before: &str| {
+        let before = before.trim_end();
+        let key = before.trim_end_matches(':').trim_end_matches(['"', '\'']);
+        before.ends_with(" id=") || (before.ends_with(':') && key.ends_with("xml_id"))
+    };
+    text.match_indices(name).any(|(at, _)| {
+        let (before, rest) = text.split_at(at);
+        let quote = rest.get(name.len()..).and_then(|rest| rest.chars().next());
+        let start = before.trim_end_matches(|one: char| one != '"' && one != '\'');
+        let owner = before.get(start.len()..).unwrap_or_default();
+        matches!(quote, Some('"' | '\''))
+            && (owner.is_empty() || owner.ends_with('.'))
+            && is_place(start.trim_end_matches(['"', '\'']))
     })
 }
 
@@ -177,7 +200,7 @@ fn split(text: &str, sign: char, length: impl Fn(&str) -> Option<usize>) -> Patt
 
 #[cfg(test)]
 mod tests {
-    use super::{fits, is_named, patterns};
+    use super::{declares, fits, is_named, patterns};
 
     #[test]
     fn ids_put_together_are_known() {
@@ -201,8 +224,13 @@ e = f"{module}.{name}"
     #[test]
     fn a_use_does_not_make_a_record() {
         assert!(!is_named("env.ref(\"shop.one\")", "one", true));
-        assert!(!is_named("<field ref=\"shop.one\"/>", "one", true));
-        assert!(is_named("<asset id=\"shop.one\"/>", "one", true));
+        assert!(!declares(
+            "<field ref=\"shop.one\" groups=\"shop.one\"/>",
+            "one"
+        ));
+        assert!(declares("<asset id=\"shop.one\"/>", "one"));
+        assert!(declares("<asset id=\"one\"/>", "one"));
+        assert!(declares("eval=\"[{'xml_id': 'shop.one'}]\"", "one"));
         assert!(!is_named("x = \"shop.one\"", "one", false));
         assert!(is_named("x = \"one\"", "one", false));
         assert!(!is_named("# as in \"shop.one\"", "one", true));

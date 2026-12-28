@@ -58,6 +58,8 @@ from mypy.types import (
 from om_mypy.types import BASES, Types, add_fields, add_variable, any_type, merge
 from om_mypy.written import statements
 
+# A method of texts that nobody calls by its name.
+
 CODES = {
     name: ErrorCode(name, description, "Odoo")
     for name, description in {
@@ -68,6 +70,7 @@ CODES = {
         "odoo-domain": "Term of a domain that cannot work",
         "odoo-value": "Value that a field does not take",
         "odoo-xmlid": "XML id of a record that no file of data creates",
+        "odoo-data": "File of data that Odoo cannot load",
     }.items()
 }
 

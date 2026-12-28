@@ -17,6 +17,7 @@ mod names;
 mod orm;
 mod source;
 mod stamp;
+mod xml;
 
 /// The compiled part of the package `om_mypy`.
 #[pyo3::pymodule]
@@ -35,6 +36,8 @@ mod _native {
     use crate::core::{Core, Records};
     #[pymodule_export]
     use crate::field::FieldType;
+    #[pymodule_export]
+    use crate::xml::DataFinding;
 
     /// A number that differs when a file with one of the ends that the core may read changes.
     #[pyfunction]

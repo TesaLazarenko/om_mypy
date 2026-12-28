@@ -32,9 +32,13 @@ use crate::made::is_made;
 use crate::names::{Walk, hint, no_field, walk};
 use crate::orm;
 use crate::source::{Source, Spot};
+use crate::xml::{self, DataFinding};
 
 /// A message with its error code.
 type Complaint = (&'static str, String);
+
+/// Records that modules declare under the names of others: for each id the modules and the models.
+type Lent = HashMap<String, Vec<(String, String)>>;
 
 /// The classes of a model as a module sees them.
 #[pyclass(frozen, get_all, module = "om_mypy._native")]
@@ -66,7 +70,7 @@ struct State {
     /// The records of data files, by module.
     data: HashMap<String, Arc<data::Records>>,
     /// Records that a module declares under the name of another one: the id, the module, the model.
-    lent: Option<Arc<HashMap<String, (String, String)>>>,
+    lent: Option<Arc<Lent>>,
 }
 
 /// What models give to the abstract models that they take in.
@@ -146,7 +150,7 @@ impl Core {
 
     /// The models that a module sees; no name stands for a file outside of modules, which sees
     /// everything.
-    fn view(&self, module: &str) -> Option<View> {
+    pub(crate) fn view(&self, module: &str) -> Option<View> {
         if module.is_empty() {
             return Some(self.whole_view());
         }
@@ -367,7 +371,7 @@ impl Core {
     }
 
     /// Whether a method of the model that takes values takes the key out of them.
-    fn is_taken_out(&self, model: &ModelRef<'_>, key: &str) -> bool {
+    pub(crate) fn is_taken_out(&self, model: &ModelRef<'_>, key: &str) -> bool {
         let taken_out = self.taken_out();
         model.linearization().any(|class| {
             taken_out
@@ -387,7 +391,7 @@ impl Core {
         Arc::clone(kept)
     }
 
-    fn lent(&self) -> Arc<HashMap<String, (String, String)>> {
+    fn lent(&self) -> Arc<Lent> {
         if let Some(known) = &lock(&self.state).lent {
             return Arc::clone(known);
         }
@@ -396,10 +400,11 @@ impl Core {
         let read = in_parallel(&modules, |module| {
             data::read_lent(module.name(), Path::new(module.path()))
         });
-        let mut found = HashMap::new();
+        let mut found = Lent::new();
         for (module, records) in modules.iter().zip(read) {
             for (id, model) in records {
-                found.insert(id, (module.name().to_owned(), model));
+                let owner = (module.name().to_owned(), model);
+                found.entry(id).or_default().push(owner);
             }
         }
         let found = Arc::new(found);
@@ -407,7 +412,7 @@ impl Core {
     }
 
     /// The module that creates the record with an XML id, and the model of the record.
-    fn record(&self, id: &str) -> Option<(String, String)> {
+    pub(crate) fn record(&self, id: &str) -> Option<(String, String)> {
         let snapshot = self.snapshot();
         let (prefix, name) = id.split_once('.')?;
         let owner = snapshot.module(prefix)?;
@@ -417,7 +422,7 @@ impl Core {
         if let Some(model) = known.or_else(|| self.parent_record(&records, id)) {
             return Some((prefix.to_owned(), model));
         }
-        self.lent().get(id).cloned()
+        self.lent().get(id)?.first().cloned()
     }
 
     /// The model of a record that Odoo creates for `_inherits`: `base.user_admin_res_partner`.
@@ -474,11 +479,48 @@ impl Core {
         if wanted == GROUPS || self.sees(module, &owner) {
             return None;
         }
+        let lent = self.lent(); // Reads the data of all modules, so it comes after the quick answer.
+        let mut lenders = lent.get(id).into_iter().flatten();
+        if lenders.any(|(lender, _)| self.sees(module, lender)) {
+            return None;
+        }
+        // Another module writes the record of `prefix` that code creates.
+        if owner != prefix
+            && self.sees(module, prefix)
+            && let Some(first) = snapshot.module(prefix)
+            && is_made(Path::new(first.path()), id, false)
+        {
+            return None;
+        }
         let message = format!(
             "XML id \"{id}\" belongs to the module \"{owner}\", which is not among the \
              dependencies of \"{module}\""
         );
         Some(("odoo-depends", message))
+    }
+
+    /// Why `sale.model_sale_order` stands for no model.
+    pub(crate) fn missing_reflected(&self, module: &str, id: &str) -> Option<Complaint> {
+        let name = id.rsplit('.').next()?.strip_prefix("model_")?;
+        let is_same = |model: &str| model.replace('.', "_") == name;
+        let view = self.view(module)?;
+        let is_absent = matches!(view.model(&name.replace('_', ".")), Lookup::Absent);
+        if !is_absent || view.models().any(|model| is_same(model.name())) {
+            return None;
+        }
+        let whole = self.whole_view();
+        if let Some(model) = whole.models().find(|model| is_same(model.name())) {
+            return self.missing_model(module, model.name());
+        }
+        if self.test_models().iter().any(|model| is_same(model)) {
+            return None;
+        }
+        let ids: Vec<_> = view
+            .models()
+            .map(|model| model.name().replace('.', "_"))
+            .collect();
+        let hint = hint(name, ids.iter().map(String::as_str));
+        Some(("odoo-xmlid", format!("Unknown XML id \"{id}\"{hint}")))
     }
 
     /// Why a module cannot use a model.
@@ -715,33 +757,46 @@ fn test_models(snapshot: &Snapshot) -> HashSet<String> {
 /// The keys that methods which take values take out of them, as in
 /// `values.pop("write_off_line_vals")`: such a key need not be a field.
 fn taken_out(whole: &View) -> HashMap<String, BTreeSet<String>> {
-    let mut methods = BTreeMap::new();
+    // Hundreds of models share a mixin; its methods are read once.
+    let mut classes = BTreeMap::new();
     for class in whole.models().flat_map(|model| model.linearization()) {
-        for member in class.members() {
-            if matches!(member.name(), "create" | "write" | "copy" | "new")
-                && let Some(extent) = member.extent()
-            {
-                methods.insert((class.qualified_name(), member.name()), extent);
+        classes.entry(class.qualified_name()).or_insert(class);
+    }
+    let classes: Vec<_> = classes.into_iter().collect();
+    let keys = in_parallel(&classes, |(_, class)| keys_taken_out(class));
+    let names = classes.into_iter().map(|(name, _)| name.to_owned());
+    names
+        .zip(keys)
+        .filter(|(_, keys)| !keys.is_empty())
+        .collect()
+}
+
+fn keys_taken_out(class: &DefinitionRef<'_>) -> BTreeSet<String> {
+    let text_of = |name: &str| class.member(name)?.extent()?.text().ok();
+    let mut found = BTreeSet::new();
+    for text in ["create", "write", "copy", "new"]
+        .into_iter()
+        .filter_map(text_of)
+    {
+        found.extend(popped_keys(&text));
+        // `values = self._update_values(values)` takes keys out too.
+        let calls = text.split("self.").skip(1);
+        for (helper, _) in calls.filter_map(|rest| rest.split_once('(')) {
+            if let Some(text) = text_of(helper) {
+                found.extend(popped_keys(&text));
             }
         }
     }
-    let methods: Vec<_> = methods.into_iter().collect();
-    let keys = in_parallel(&methods, |(_, extent)| {
-        let text = extent.text().unwrap_or_default();
-        let keys = text.split(".pop(").skip(1).filter_map(|rest| {
-            let quote = rest.chars().next()?;
-            let is_text = matches!(quote, '"' | '\'');
-            is_text.then(|| rest.get(1..)?.split(quote).next())?
-        });
-        keys.map(str::to_owned).collect::<Vec<_>>()
-    });
-    let mut found: HashMap<String, BTreeSet<String>> = HashMap::new();
-    for (((class, _), _), keys) in methods.into_iter().zip(keys) {
-        if !keys.is_empty() {
-            found.entry(class.to_owned()).or_default().extend(keys);
-        }
-    }
     found
+}
+
+fn popped_keys(text: &str) -> Vec<String> {
+    let keys = text.split(".pop(").skip(1).filter_map(|rest| {
+        let quote = rest.chars().next()?;
+        let is_text = matches!(quote, '"' | '\'');
+        is_text.then(|| rest.get(1..)?.split(quote).next())?
+    });
+    keys.map(str::to_owned).collect()
 }
 
 /// Whether no visible module declares a model that some of them extend.
@@ -1119,7 +1174,7 @@ impl Core {
     }
 
     /// Why ids of one model cannot stand for records of another one.
-    fn ids_error(&self, module: &str, wanted: &str, owner: &str) -> Option<String> {
+    pub(crate) fn ids_error(&self, module: &str, wanted: &str, owner: &str) -> Option<String> {
         let view = self.view(module)?;
         let has_own_ids = |name| {
             let found = view.model(name).found();
@@ -1168,6 +1223,14 @@ impl Core {
     /// Whether a file asks if something with this name is there.
     fn is_asked(&self, path: &str, name: &str) -> bool {
         self.source(path).asked.contains(name)
+    }
+
+    /// What is wrong in the data files of a module.
+    fn check_data(&self, module: &str) -> Vec<DataFinding> {
+        let snapshot = self.snapshot();
+        snapshot.module(module).map_or_else(Vec::new, |found| {
+            xml::check(self, module, Path::new(found.path()))
+        })
     }
 
     /// What is wrong with the names that a class writes as texts.

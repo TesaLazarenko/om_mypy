@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 from collections.abc import Callable
@@ -14,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import Project, make_project
+from conftest import Project, make_project, newer
 
 ITEM = "shop/models/item.py"
 
@@ -94,7 +96,7 @@ def change_record(project: Project) -> None:
 
 
 def change_list_of_files(project: Project) -> None:
-    project.edit("shop/__manifest__.py", '"data/shop.item.csv"', "")
+    project.edit("shop/__manifest__.py", '"data/shop.item.csv", ', "")
 
 
 def lend_record(project: Project) -> None:
@@ -145,9 +147,27 @@ def test_a_cache_gives_what_a_clean_run_gives(
     assert after != messages(before)
 
 
+@pytest.mark.parametrize("options", [(), ("--strict",)], ids=["plain", "strict"])
+def test_a_change_inside_of_odoo(tmp_path: Path, options: tuple[str, ...]) -> None:
+    """mypy reads a part of Odoo again, and what the plugin adds to its files stays."""
+    odoo = tmp_path / "source"
+    project = make_project(tmp_path / "project", "20.0")
+    skip = shutil.ignore_patterns("*.po", "*.pot", "static", "tests")
+    shutil.copytree(project.odoo / "odoo", odoo / "odoo", ignore=skip)
+    (odoo / "addons").mkdir()
+    project.edit("pyproject.toml", str(project.odoo), str(odoo))
+    options = (*(newer("20.0") or ("--",)), *options)
+    before = project.check(*options)
+    for file in ("tools/misc.py", "addons/base/models/res_partner.py"):
+        with (odoo / "odoo" / file).open("a", encoding="utf-8") as source:
+            source.write("\n\ndef added(value: int) -> int:\n    return value\n")
+        assert project.check(*options) == before
+
+
 def test_a_daemon_gives_what_a_clean_run_gives(project: Project) -> None:
     def clean() -> list[str]:
-        return [line for line in messages(project.check()) if line.startswith("shop")]
+        """Only the command tells about data files."""
+        return [line for line in messages(project.check()) if re.match(r"shop.*\.py:", line)]
 
     def daemon(*arguments: str) -> str:
         """The daemon checks the directory that the command made."""
@@ -225,6 +245,21 @@ def test_output_for_programs_has_real_paths(project: Project) -> None:
     files = {json.loads(line)["file"] for line in lines if line.startswith("{")}
     assert ITEM.replace("item", "values") in files
     assert all(file.startswith("shop/") for file in files)
+
+
+def test_mistakes_in_data_files_count(project: Project) -> None:
+    """mypy finds nothing in `shop_far`; the mistake is in its data file only."""
+    project.edit("shop_far/far.xml", "</odoo>", '<record id="new" model="shop.itme"/></odoo>')
+    for _ in range(2):  # The second run remembers the first one.
+        process = project.start("shop_far")
+        lines = process.communicate()[0].splitlines()
+        assert process.returncode == 1
+        assert len(lines) == 2, lines
+        assert lines[0].startswith("shop_far/far.xml:") and lines[0].endswith("[odoo-model]")
+        assert lines[1].startswith("Found 1 error in 1 file (checked ")
+    process = project.start("shop_far", "--", "--disable-error-code=odoo-model")
+    assert "Success" in process.communicate()[0]
+    assert process.returncode == 0
 
 
 def test_names_of_python_modules_do_no_harm(project: Project) -> None:

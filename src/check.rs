@@ -285,12 +285,19 @@ fn written_domain(member: &MemberDefinitionRef<'_>) -> Vec<Value> {
     let domain = call.and_then(|call| call.arguments.find_keyword("domain"));
     let terms = match domain.map(|keyword| &keyword.value) {
         Some(Expr::Lambda(function)) => literal(&function.body),
-        Some(Expr::StringLiteral(text)) => parse_expression(text.value.to_str())
-            .map_or(Value::None, |found| literal(&found.syntax().body)),
+        Some(Expr::StringLiteral(text)) => return domain_terms(text.value.to_str()),
         _ => Value::None,
     };
     match terms {
         Value::List(terms) => terms,
+        _ => Vec::new(),
+    }
+}
+
+/// The terms of a domain in a text.
+pub(crate) fn domain_terms(text: &str) -> Vec<Value> {
+    match parse_expression(text.trim()).map(|found| literal(&found.syntax().body)) {
+        Ok(Value::List(terms)) => terms,
         _ => Vec::new(),
     }
 }
