@@ -42,4 +42,42 @@ class OldApi(models.Model):
         return done
 
     def unlink(self) -> "typing.Literal[True]":
-        return super().unlink()
+        done = super().unlink()
+        # > Literal[True]
+        reveal_type(done)
+        return done
+
+    def archive_all(self) -> "typing.Literal[True]":
+        done = self.write({})
+        # > Literal[True]
+        reveal_type(done)
+        return done
+
+    def drop_all(self) -> bool:
+        done = super().unlink()
+        done = False
+        return done
+
+
+class OldApiKept(models.Model):
+    """A model that leaves `write` to Odoo."""
+
+    _name = "shop.old.kept"
+    _description = "Old API Kept"
+
+    def keep(self) -> "typing.Literal[True]":
+        done = self.write({})
+        # > Literal[True]
+        reveal_type(done)
+        return done
+
+    def keep_or_act(self) -> "typing.Literal[True] | dict[str, str]":
+        done = self.write({})
+        if self:
+            return {}
+        return done
+
+    def forget(self):
+        done = self.write({})
+        done = False
+        return done

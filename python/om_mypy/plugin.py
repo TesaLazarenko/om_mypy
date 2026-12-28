@@ -184,6 +184,8 @@ class OdooPlugin(Plugin):
     def get_function_hook(self, fullname: str) -> Callable[[FunctionContext], Type] | None:
         if fullname == "odoo.tools.sql.SQL":
             return partial(methods.sql, self.types)
+        if fullname == "builtins.type":
+            return methods.class_of
         if "." not in fullname:  # `create of Item`, `"create" of "Item"`: a call of `super()`.
             return partial(methods.super_result, self.types, fullname.replace('"', "").split()[0])
         return None

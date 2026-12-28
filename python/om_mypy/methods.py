@@ -43,6 +43,7 @@ from mypy.plugin import (
     MethodContext,
     MethodSigContext,
 )
+from mypy.subtypes import is_subtype
 from mypy.types import (
     AnyType,
     CallableType,
@@ -175,6 +176,16 @@ def route(ctx: FunctionSigContext) -> FunctionLike:
     return default.copy_modified(arg_types=kinds, unpack_kwargs=False)
 
 
+def class_of(ctx: FunctionContext) -> Type:
+    """`type(env[name])`: a name that code computes may stand for any model, so the class is as open
+    as the records are."""
+    arguments = [get_proper_type(kind) for formal in ctx.arg_types for kind in formal]
+    match arguments:
+        case [Instance() as records] if records.type.fullname in BASES:
+            return any_type()
+    return ctx.default_return_type
+
+
 def environment_item(types: Types, ctx: MethodContext) -> Type:
     """`env["res.partner"]`."""
     return _item(types, ctx) or ctx.default_return_type
@@ -274,9 +285,10 @@ def converted(ctx: MethodContext) -> Type:
 
 
 def registry_item(types: Types, ctx: MethodContext) -> Type:
-    """`env.registry["res.partner"]`."""
-    records = get_proper_type(_item(types, ctx))
-    return TypeType(records) if isinstance(records, Instance) else ctx.default_return_type
+    """`env.registry["res.partner"]`. The class of a model whose name code computes is as open as
+    its records."""
+    records = _item(types, ctx)
+    return any_type() if records is None else TypeType.make_normalized(records)
 
 
 def _item(types: Types, ctx: MethodContext) -> Type | None:
@@ -501,7 +513,21 @@ def result(types: Types, name: str, ctx: MethodContext) -> Type:
         return receiver
     if known == "item":
         return _indexed(place, model, receiver, ctx)
+    if known == "true" and _must_stay_true(place):
+        return LiteralType(True, place.api.named_type("builtins.bool"))
     return types.named(known)
+
+
+def _must_stay_true(place: Place) -> bool:
+    """Whether the function around may return `True` and no other `bool`: then what `write` gives
+    stays `True` in a variable too."""
+    function = place.api.scope.current_function()
+    signature = function.type if function else None
+    if not isinstance(signature, CallableType):
+        return False
+    bool_type = place.api.named_type("builtins.bool")
+    wanted = signature.ret_type
+    return is_subtype(LiteralType(True, bool_type), wanted) and not is_subtype(bool_type, wanted)
 
 
 def super_result(types: Types, name: str, ctx: FunctionContext) -> Type:

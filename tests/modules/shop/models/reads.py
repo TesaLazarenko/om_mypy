@@ -72,6 +72,19 @@ class Item(models.Model):
         for field in self._fields.values():
             self[field.name]
 
+    def _computed_name(self, name: str) -> None:
+        """Nothing is known about a model whose name the code computes."""
+        self.env[name]._run_jobs()
+        type(self.env[name])._run_jobs(self.env[name])
+        type(self.env[name])._jobs_at_once = 1
+        self.env.registry[name]._run_jobs
+        # > shop.tag
+        reveal_type(self.env["shop.tag"])
+        # ! "type[Tag]" has no attribute "_run_jobs"  [attr-defined]
+        type(self.env["shop.tag"])._run_jobs
+        # ! "type[Tag]" has no attribute "_run_jobs"  [attr-defined]
+        self.env.registry["shop.tag"]._run_jobs
+
     def _environment(self):
         # > base:res.users
         reveal_type(self.env.user)
