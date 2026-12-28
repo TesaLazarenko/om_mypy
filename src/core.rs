@@ -12,7 +12,7 @@ use std::os::unix::fs::MetadataExt;
 use std::panic::resume_unwind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -22,13 +22,14 @@ use om_struct::{
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::check::{Check, Finding, model_name};
 use crate::data;
 use crate::domain::{Place, wrong_key};
 use crate::field::FieldType;
 use crate::layout::{Laid, Stubs, lay_out};
-use crate::made::is_made;
+use crate::made::Makers;
 use crate::names::{Walk, hint, no_field, walk};
 use crate::orm;
 use crate::source::{Source, Spot};
@@ -70,6 +71,8 @@ struct State {
     taken_out: Option<Arc<HashMap<String, BTreeSet<String>>>>,
     /// The records of data files, by module.
     data: HashMap<String, Arc<data::Records>>,
+    /// The files that may create other records, by module.
+    makers: HashMap<String, Arc<Makers>>,
     /// Records that a module declares under the name of another one: the id, the module, the model.
     lent: Option<Arc<Lent>>,
 }
@@ -79,10 +82,19 @@ struct State {
 struct Provided {
     /// Sets of abstract models, one for each class that belongs to models which take them in.
     mixins: Vec<BTreeSet<String>>,
-    /// Which of the sets are behind each name of a member.
-    names: HashMap<String, Vec<usize>>,
+    /// The names of members.
+    names: FxHashMap<String, Givers>,
     /// Abstract models that something unreadable takes in: it may give them any name.
     vague: BTreeSet<String>,
+}
+
+/// Who gives a name to abstract models.
+#[derive(Default)]
+struct Givers {
+    /// The places of the sets of abstract models.
+    sets: Vec<usize>,
+    /// All models of the sets, found when asked for.
+    mixins: OnceLock<BTreeSet<String>>,
 }
 
 /// Everything the plugin knows about Odoo.
@@ -118,6 +130,7 @@ impl State {
             view_fingerprints: HashMap::new(),
             taken_out: None,
             data: HashMap::new(),
+            makers: HashMap::new(),
             lent: None,
             snapshot,
             views: HashMap::new(),
@@ -220,7 +233,10 @@ impl Core {
     /// Whether some model that takes in the abstract one gives the name.
     pub(crate) fn is_provided(&self, mixin: &str, name: &str) -> bool {
         let provided = self.provided();
-        provided.vague.contains(mixin) || provided.mixins(name).contains(mixin)
+        provided.vague.contains(mixin)
+            || provided
+                .mixins(name)
+                .is_some_and(|mixins| mixins.contains(mixin))
     }
 
     fn provided(&self) -> Arc<Provided> {
@@ -254,6 +270,11 @@ impl Core {
         let provided = self.provided();
         let test_models = self.test_models();
         let whole = self.whole_view();
+        let is_known = |word: &str| {
+            provided.names.contains_key(word)
+                || test_models.contains(word)
+                || whole.model(word).found().is_some()
+        };
         provided.vague.hash(hasher);
         if let Some(view) = self.view(module.name()) {
             let taken_out = self.taken_out();
@@ -262,13 +283,19 @@ impl Core {
                 keys.hash(hasher);
             }
         }
-        let mut found = BTreeSet::new();
         let mut asked = BTreeSet::new();
         let mut ids = BTreeSet::new();
-        for file in python_files(Path::new(module.path()).to_owned()) {
-            let text = fs::read_to_string(&file).unwrap_or_default();
-            let source = Source::new(&text);
-            found.extend(words(&text));
+        let assets = for_browsers(Path::new(module.path()));
+        let files = python_files(Path::new(module.path()).to_owned());
+        let texts = files
+            .iter()
+            .map(|file| fs::read_to_string(file).unwrap_or_default());
+        let texts: Vec<_> = texts.collect();
+        for (file, text) in files.into_iter().zip(&texts) {
+            if assets.iter().any(|one| file.starts_with(one)) {
+                text.hash(hasher); // The stamp does not tell when such a file changes.
+            }
+            let source = Source::new(text);
             ids.extend(source.ids.iter().cloned());
             asked.extend(source.asked.iter().filter(|name| !name.is_empty()).cloned());
             let is_strange = |id: &String| {
@@ -289,12 +316,15 @@ impl Core {
             self.record(&id).hash(hasher);
             self.missing_record(module.name(), &id, "").hash(hasher);
         }
-        for word in found {
-            let mixins = provided.mixins(&word);
-            let model = whole.model(&word).found();
-            let is_in_tests = test_models.contains(&word);
+        let known = words(&texts).into_iter().filter(|word| is_known(word));
+        let known: BTreeSet<_> = known.collect();
+        let nothing = BTreeSet::new();
+        for word in known {
+            let mixins = provided.mixins(word).unwrap_or(&nothing);
+            let model = whole.model(word).found();
+            let is_in_tests = test_models.contains(word);
             if !mixins.is_empty() || model.is_some() || is_in_tests {
-                (&word, mixins, is_in_tests).hash(hasher);
+                (word, mixins, is_in_tests).hash(hasher);
                 for owner in model.iter().flat_map(ModelRef::declared_by) {
                     owner.name().hash(hasher);
                 }
@@ -392,6 +422,22 @@ impl Core {
         Arc::clone(kept)
     }
 
+    /// Whether the files of a module may create a record that its data files do not have.
+    fn is_made(&self, module: &ModuleRef<'_>, id: &str, is_strange: bool) -> bool {
+        let known = lock(&self.state).makers.get(module.name()).cloned();
+        let makers = known.unwrap_or_else(|| {
+            let found = Arc::new(Makers::read(Path::new(module.path())));
+            let mut state = lock(&self.state);
+            Arc::clone(
+                state
+                    .makers
+                    .entry(module.name().to_owned())
+                    .or_insert(found),
+            )
+        });
+        makers.make(id, is_strange)
+    }
+
     fn lent(&self) -> Arc<Lent> {
         if let Some(known) = &lock(&self.state).lent {
             return Arc::clone(known);
@@ -462,7 +508,7 @@ impl Core {
             if makers
                 .iter()
                 .flatten()
-                .any(|one| is_made(Path::new(one.path()), id, owner.is_none()))
+                .any(|one| self.is_made(one, id, owner.is_none()))
             {
                 return None;
             }
@@ -489,7 +535,7 @@ impl Core {
         if owner != prefix
             && self.sees(module, prefix)
             && let Some(first) = snapshot.module(prefix)
-            && is_made(Path::new(first.path()), id, false)
+            && self.is_made(&first, id, false)
         {
             return None;
         }
@@ -585,9 +631,13 @@ impl Provided {
                 .push(mixins.iter().copied().map(str::to_owned).collect());
             for name in names {
                 if let Some(known) = found.names.get_mut(name) {
-                    known.push(at);
+                    known.sets.push(at);
                 } else {
-                    found.names.insert(name.to_owned(), vec![at]);
+                    let new = Givers {
+                        sets: vec![at],
+                        ..Givers::default()
+                    };
+                    found.names.insert(name.to_owned(), new);
                 }
             }
         }
@@ -595,10 +645,12 @@ impl Provided {
     }
 
     /// The abstract models that get the name from models which take them in.
-    fn mixins(&self, name: &str) -> BTreeSet<&str> {
-        let sets = self.names.get(name).into_iter().flatten();
-        let sets = sets.filter_map(|at| self.mixins.get(*at));
-        sets.flatten().map(String::as_str).collect()
+    fn mixins(&self, name: &str) -> Option<&BTreeSet<String>> {
+        let givers = self.names.get(name)?;
+        Some(givers.mixins.get_or_init(|| {
+            let sets = givers.sets.iter().filter_map(|at| self.mixins.get(*at));
+            sets.flatten().cloned().collect()
+        }))
     }
 }
 
@@ -634,10 +686,20 @@ impl<'v> Taker<'v> {
 /// The files of Python in a directory and below, apart from links and hidden directories: the
 /// cache of mypy has links back to the modules.
 fn python_files(directory: PathBuf) -> Vec<PathBuf> {
-    files_with(directory, &["py"])
+    files_with(directory, &["py"], &[])
 }
 
-pub(crate) fn files_with(directory: PathBuf, ends: &[&str]) -> Vec<PathBuf> {
+/// The files with such ends in a module, apart from those that it gives to browsers: these declare
+/// no records, and they take almost half of the directories of Odoo.
+pub(crate) fn sources_of(module: &Path, ends: &[&str]) -> Vec<PathBuf> {
+    files_with(module.to_owned(), ends, &for_browsers(module))
+}
+
+fn for_browsers(module: &Path) -> [PathBuf; 4] {
+    ["description", "lib", "src", "tests"].map(|name| module.join("static").join(name))
+}
+
+fn files_with(directory: PathBuf, ends: &[&str], skipped: &[PathBuf]) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let mut directories = vec![directory];
     while let Some(directory) = directories.pop() {
@@ -645,8 +707,10 @@ pub(crate) fn files_with(directory: PathBuf, ends: &[&str]) -> Vec<PathBuf> {
             let path = entry.path();
             let is_hidden = entry.file_name().as_encoded_bytes().starts_with(b".");
             let is_directory = entry.file_type().is_ok_and(|kind| kind.is_dir());
-            if is_directory && !is_hidden {
-                directories.push(path);
+            if is_directory {
+                if !is_hidden && !skipped.contains(&path) {
+                    directories.push(path);
+                }
             } else if path
                 .extension()
                 .is_some_and(|end| ends.iter().any(|one| end == *one))
@@ -670,17 +734,26 @@ fn is_sql_view(model: &ModelRef<'_>) -> bool {
     settings.next().unwrap_or(false)
 }
 
-/// The names in a text, with dots and without.
-fn words(text: &str) -> HashSet<String> {
+/// The names in texts, with dots and without.
+fn words(texts: &[String]) -> FxHashSet<&str> {
     let is_part = |part: char| part.is_alphanumeric() || part == '_' || part == '.';
-    let words: HashSet<_> = text.split(|part| !is_part(part)).collect();
-    let parts: HashSet<_> = words.iter().flat_map(|word| word.split('.')).collect();
-    words.union(&parts).map(|word| (*word).to_owned()).collect()
+    let words = texts
+        .iter()
+        .flat_map(|text| text.split(|part| !is_part(part)));
+    let mut found: FxHashSet<_> = words.collect();
+    let dotted: Vec<_> = found.iter().filter(|word| word.contains('.')).collect();
+    let parts: Vec<_> = dotted.iter().flat_map(|word| word.split('.')).collect();
+    found.extend(parts);
+    found
 }
 
 /// Does the same with every item on all cores; the results are in the order of the items.
 pub(crate) fn in_parallel<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let cores = thread::available_parallelism().map_or(1, NonZero::get);
+    let count = cores.min(items.len());
+    if count < 2 {
+        return items.iter().map(work).collect();
+    }
     let next = AtomicUsize::new(0);
     // A free thread takes the next item: some take much longer than others.
     let run = || {
@@ -694,7 +767,7 @@ pub(crate) fn in_parallel<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R 
         }
     };
     let mut found: Vec<_> = thread::scope(|scope| {
-        let threads = (0..cores.min(items.len())).map(|_| scope.spawn(run));
+        let threads = (0..count).map(|_| scope.spawn(run));
         let started: Vec<_> = threads.collect();
         let ended = started.into_iter().map(|one| match one.join() {
             Ok(results) => results,
@@ -743,9 +816,11 @@ fn test_models(snapshot: &Snapshot) -> HashSet<String> {
         let mut found = Vec::new();
         for file in python_files(tests.clone()) {
             let text = fs::read_to_string(file).unwrap_or_default();
-            let names = text.lines().filter_map(|line| {
-                let value = line.trim_start().strip_prefix("_name = ")?;
-                let quote = value.chars().next()?;
+            let names = text.match_indices("_name = ").filter_map(|(at, start)| {
+                let (before, rest) = text.split_at(at);
+                let is_first = before.rsplit('\n').next()?.trim_start().is_empty();
+                let value = rest.lines().next()?.strip_prefix(start)?;
+                let quote = value.chars().next().filter(|_| is_first)?;
                 value.strip_prefix(quote)?.split(quote).next()
             });
             found.extend(names.map(str::to_owned));
@@ -773,12 +848,27 @@ fn taken_out(whole: &View) -> HashMap<String, BTreeSet<String>> {
 }
 
 fn keys_taken_out(class: &DefinitionRef<'_>) -> BTreeSet<String> {
-    let text_of = |name: &str| class.member(name)?.extent()?.text().ok();
+    const TAKING: [&str; 4] = ["create", "write", "copy", "new"];
     let mut found = BTreeSet::new();
-    for text in ["create", "write", "copy", "new"]
-        .into_iter()
-        .filter_map(text_of)
-    {
+    if !TAKING.iter().any(|name| class.member(name).is_some()) {
+        return found;
+    }
+    // `Extent::text` reads the whole file, so it is asked once and not for each method.
+    let text = class.extent().text().unwrap_or_default();
+    if !text.contains(".pop(") {
+        return found;
+    }
+    // For Python a lone `\r` ends a line too.
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let lines: Vec<_> = text.lines().collect();
+    let text_of = |name: &str| {
+        let extent = class.member(name)?.extent()?;
+        let above = class.extent().start_line();
+        let first = extent.start_line().checked_sub(above)? as usize;
+        let last = extent.end_line().checked_sub(above)? as usize;
+        Some(lines.get(first..=last)?.join("\n"))
+    };
+    for text in TAKING.into_iter().filter_map(text_of) {
         found.extend(popped_keys(&text));
         // `values = self._update_values(values)` takes keys out too.
         let calls = text.split("self.").skip(1);
@@ -885,6 +975,7 @@ impl Core {
         {
             let mut state = lock(&self.state);
             state.data.clear();
+            state.makers.clear();
             state.lent = None;
         }
         let before = self.snapshot();

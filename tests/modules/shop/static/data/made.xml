@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright 2026 Taras Shabaranskyi
+     SPDX-License-Identifier: Apache-2.0 -->
+<odoo>
+    <record id="made_in_static" model="shop.item"/>
+</odoo>

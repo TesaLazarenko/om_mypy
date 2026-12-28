@@ -35,3 +35,4 @@ class TestItem(TransactionCase):
         # ! "TestItem" has no attribute "nope"  [attr-defined]
         self.nope
         self.env["shop.only.here"].create({"name": "x"})
+        self.env["shop.only.static"].create({})

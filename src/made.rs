@@ -11,7 +11,7 @@ use ruff_python_ast::visitor::{self, Visitor};
 use ruff_python_ast::{Expr, InterpolatedStringElement, Operator};
 use ruff_python_parser::parse_module;
 
-use crate::core::{files_with, in_parallel};
+use crate::core::{in_parallel, sources_of};
 
 /// What a file has when it creates records with XML ids.
 const MAKERS: [&str; 5] = [
@@ -25,30 +25,65 @@ const MAKERS: [&str; 5] = [
 /// A text that code puts together: its known pieces, and nothing for what running code adds.
 type Pattern = Vec<Option<String>>;
 
-/// Whether the files of a module may create the record: they have its name or put it together.
-/// Odoo does not know the owner when `is_strange`.
-pub(crate) fn is_made(directory: &Path, id: &str, is_strange: bool) -> bool {
-    let Some((owner, name)) = id.split_once('.') else {
-        return false;
-    };
-    let files = files_with(directory.to_owned(), &["py", "xml", "csv", "sql"]);
-    let found = in_parallel(&files, |file| {
-        let text = fs::read_to_string(file).unwrap_or_default();
-        let is_code = file.extension().is_some_and(|end| end == "py");
-        let is_maker = MAKERS.iter().any(|maker| text.contains(maker));
-        let is_xml = file.extension().is_some_and(|end| end == "xml");
-        if is_xml {
-            return declares(&text, name);
+/// The files with which a module may create records, read once for all questions.
+pub(crate) struct Makers {
+    files: Vec<File>,
+}
+
+struct File {
+    text: String,
+    is_xml: bool,
+    /// Every name in it may be one of a record.
+    is_maker: bool,
+    patterns: HashSet<Pattern>,
+}
+
+impl Makers {
+    pub(crate) fn read(directory: &Path) -> Self {
+        let files = sources_of(directory, &["py", "xml", "csv", "sql"]);
+        Self {
+            files: in_parallel(&files, |file| File::read(file)),
         }
-        is_named(&text, name, is_maker || is_strange || !is_code)
-            || (is_strange && creates_module(&text, owner))
-            || (is_code
-                && is_maker
-                && patterns(&text)
-                    .iter()
-                    .any(|one| fits(one, id) || fits(one, name)))
-    });
-    found.contains(&true)
+    }
+
+    /// Whether the files may create the record: they have its name or put it together. Odoo does
+    /// not know the owner when `is_strange`.
+    pub(crate) fn make(&self, id: &str, is_strange: bool) -> bool {
+        id.split_once('.').is_some_and(|(owner, name)| {
+            let mut files = self.files.iter();
+            files.any(|file| {
+                file.makes(id, name, is_strange)
+                    || (is_strange && !file.is_xml && creates_module(&file.text, owner))
+            })
+        })
+    }
+}
+
+impl File {
+    fn read(path: &Path) -> Self {
+        let text = fs::read_to_string(path).unwrap_or_default();
+        let is_code = path.extension().is_some_and(|end| end == "py");
+        let has_maker = MAKERS.iter().any(|maker| text.contains(maker));
+        Self {
+            is_xml: path.extension().is_some_and(|end| end == "xml"),
+            is_maker: has_maker || !is_code,
+            patterns: if is_code && has_maker {
+                patterns(&text)
+            } else {
+                HashSet::new()
+            },
+            text,
+        }
+    }
+
+    fn makes(&self, id: &str, name: &str, is_strange: bool) -> bool {
+        if self.is_xml {
+            return declares(&self.text, name);
+        }
+        let mut patterns = self.patterns.iter();
+        is_named(&self.text, name, self.is_maker || is_strange)
+            || patterns.any(|one| fits(one, id) || fits(one, name))
+    }
 }
 
 /// Whether a text has the name as a whole; after a dot it counts only when the file `makes`

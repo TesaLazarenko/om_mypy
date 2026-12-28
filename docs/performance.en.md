@@ -72,21 +72,41 @@ Python 3.12.3, a container with 14 cores (AMD Ryzen 7 6800H). The numbers are me
 | 36 standard | first run | 66.58 | 40.81 | 39.77 |
 | | after a change | 4.71 | 5.99 | 5.64 |
 
-Without more cores the advantage after a change mostly goes away: on 12 own and 36 standard `om_mypy` is then 6–20 %
-slower than `odoo_typing`.
+Without more cores these versions mostly lost after a change: on 12 own and 36 standard they are 6–27 % slower than
+`odoo_typing`. After a change of any file `om_mypy` derives everything again, while `odoo_typing` keeps what it has read
+on disk and reads only the changed module again.
 
-The reason: after a change of any file `om_mypy` derives everything again. Processor time on one core, seconds:
+### Without the repeated work
 
-| Step | 12 own | 36 standard |
-|---|---|---|
-| read Odoo and the modules | 0.45 | 0.43 |
-| fingerprints of the modules for the cache of mypy | 0.19 | 1.45 |
-| check XML and CSV | 0.00 | 0.75 |
-| look whether files have changed (also in an unchanged run) | 0.16 | 0.16 |
+`om_mypy` still takes nothing from the last run, but within one run it no longer does the same twice. A run after a
+change, processor time on one core, seconds (medians of 13, 9 and 5 runs, the variants took turns; a separate series, so
+the columns Python and "before" differ a little from those above):
 
-`odoo_typing` instead keeps what it has read on disk and reads only the changed module again. Also, mypy with `om_mypy`
-reads the whole module of the changed file again (36 standard: 76 files against 50): without the dependency on its own
-package the next run loses errors, so it stays.
+| Set | Python | before | after | after / Python |
+|---|---|---|---|---|
+| 12 own | 1.70 | 1.72 | 1.64 | 0.95 |
+| `sale_stock` | 2.63 | 2.09 | 2.04 | 0.78 |
+| 36 standard | 5.00 | 5.80 | 4.49 | 0.90 |
+
+Where the time goes, seconds:
+
+| Step | 12 own, before | after | 36 standard, before | after |
+|---|---|---|---|---|
+| read Odoo and the modules | 0.47 | 0.46 | 0.44 | 0.44 |
+| fingerprints of the modules for the cache of mypy | 0.21 | 0.16 | 1.46 | 0.86 |
+| check XML and CSV | 0.00 | 0.00 | 0.75 | 0.16 |
+| look whether files have changed (also in an unchanged run) | 0.16 | 0.13 | 0.16 | 0.12 |
+
+- The files of a module that may create records in code are read once, not for each unknown XML id.
+- The search for changes and records passes over `static/src`, `static/lib`, `static/tests` and `static/description`:
+  they are almost half of the directories of Odoo. Files in them that the manifest lists are read.
+- On all 14 cores a run after a change is faster too: by 13 % for 36 standard (3.14 → 2.74 s) and by 2 % for the others.
+- 36 standard need 21 MB more memory (356 against 335), the other sets as much as before.
+- The messages are the same on all three sets.
+
+On 12 own the advantage is small: reading all of Odoo and mypy itself take most of the time there. Also, mypy with
+`om_mypy` reads the whole module of the changed file again (36 standard: 76 files against 50): without the dependency on
+its own package the next run loses errors, so it stays.
 
 ## How to read the comparison with Python
 

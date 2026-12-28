@@ -27,6 +27,7 @@ class Referring(models.Model):
         self.env.ref("shop.nothing", raise_if_not_found=False)
         self.env.ref(f"shop.{name}")
         self.env.ref("shop.made_here")
+        self.env.ref("shop.made_in_static")
         self.env.ref("shop.level_7_item")
         self.env.ref("made_module.thing")
 

@@ -10,7 +10,7 @@ import json
 import os
 from collections.abc import Callable
 from concurrent.futures import Future
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
 from typing import cast
@@ -43,7 +43,7 @@ class Known:
     def save(self, root: Path) -> None:
         """Leaves the answers for the next run."""
         new = root / f".new-{os.getpid()}.json"
-        new.write_text(json.dumps(asdict(self)), encoding="utf-8")
+        new.write_text(json.dumps(vars(self)), encoding="utf-8")
         new.replace(root / NAME)
 
 

@@ -3,7 +3,7 @@
 
 //! Names in data files: models, fields, methods and XML ids.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
@@ -81,33 +81,36 @@ pub(crate) fn check(core: &Core, module: &str, directory: &Path) -> Vec<DataFind
     let Some(view) = core.view(module) else {
         return Vec::new();
     };
-    let mut found = Vec::new();
-    for file in data::listed(directory) {
-        let mut check = Check {
-            core,
-            view: &view,
-            module,
-            file: &file,
-            text: "",
-            found: Vec::new(),
-        };
-        let Ok(text) = fs::read_to_string(directory.join(&file)) else {
-            if !directory.join(&file).exists() {
-                let message = "The manifest lists this file, but there is none".to_owned();
-                check.add(1, "odoo-data", message);
-                found.append(&mut check.found);
+    let files = data::listed(directory).into_iter().map(|file| {
+        let text = fs::read_to_string(directory.join(&file)).ok();
+        (file, text)
+    });
+    let files: Vec<_> = files.collect();
+    let mut check = Check {
+        core,
+        view: &view,
+        module,
+        file: "",
+        text: "",
+        found: Vec::new(),
+        comodels: HashMap::new(),
+    };
+    for (file, text) in &files {
+        check.file = file;
+        check.text = text.as_deref().unwrap_or_default();
+        match Path::new(file).extension().and_then(|end| end.to_str()) {
+            _ if text.is_none() => {
+                if !directory.join(file).exists() {
+                    let message = "The manifest lists this file, but there is none".to_owned();
+                    check.add(1, "odoo-data", message);
+                }
             }
-            continue;
-        };
-        check.text = &text;
-        match Path::new(&file).extension().and_then(|end| end.to_str()) {
             Some("xml") => check.xml(),
             Some("csv") => check.csv(),
             _ => {}
         }
-        found.append(&mut check.found);
     }
-    found
+    check.found
 }
 
 struct Check<'v> {
@@ -117,6 +120,8 @@ struct Check<'v> {
     file: &'v str,
     text: &'v str,
     found: Vec<DataFinding>,
+    /// The models to which the fields of a model lead.
+    comodels: HashMap<&'v str, Vec<ModelRef<'v>>>,
 }
 
 impl<'v> Check<'v> {
@@ -400,7 +405,7 @@ impl<'v> Check<'v> {
     }
 
     /// The model with those of its lines, and with the lines of these.
-    fn with_lines(&self, model: ModelRef<'v>) -> Shown<'v> {
+    fn with_lines(&mut self, model: ModelRef<'v>) -> Shown<'v> {
         let mut names = BTreeSet::from([model.name()]);
         let lines = self.comodels(model);
         let further: Vec<_> = lines.iter().flat_map(|one| self.comodels(*one)).collect();
@@ -414,11 +419,18 @@ impl<'v> Check<'v> {
         found
     }
 
-    fn comodels(&self, model: ModelRef<'v>) -> Vec<ModelRef<'v>> {
+    fn comodels(&mut self, model: ModelRef<'v>) -> Vec<ModelRef<'v>> {
+        if let Some(known) = self.comodels.get(model.name()) {
+            return known.clone();
+        }
         let fields = model.fields();
         let lines =
             fields.filter(|field| matches!(field.kind(), "one2many" | "many2many" | "many2one"));
-        lines.filter_map(|field| self.comodel(&field)).collect()
+        let mut names = HashSet::new();
+        let found = lines.filter_map(|field| self.comodel(&field));
+        let found: Vec<_> = found.filter(|one| names.insert(one.name())).collect();
+        self.comodels.insert(model.name(), found.clone());
+        found
     }
 
     fn comodel(&self, field: &FieldRef<'_>) -> Option<ModelRef<'v>> {

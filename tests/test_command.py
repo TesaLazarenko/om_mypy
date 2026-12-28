@@ -147,6 +147,45 @@ def test_a_cache_gives_what_a_clean_run_gives(
     assert after != messages(before)
 
 
+def test_a_cache_knows_names_in_files_for_browsers(project: Project) -> None:
+    """Only this file of `shop_far` names the model."""
+    tool = "shop_far/static/src/tool.py"
+    (project.root / tool).parent.mkdir(parents=True)
+    (project.root / tool).write_text(
+        "from odoo.api import Environment\n\n\ndef find(env: Environment) -> None:\n    str(env)\n",
+        encoding="utf-8",
+    )
+    project.check("shop_far")
+    project.edit(tool, "    str(env)\n", '    str(env)\n    env["shop.referring"]\n')
+    before = messages(project.check("shop_far"))
+    assert 'belongs to the module "shop"' in before[0]
+    project.edit("shop/models/references.py", '"shop.referring"', '"shop.referred"')
+    after = messages(project.check("shop_far"))
+    assert after == messages(project.check("shop_far", "--", "--cache-dir=other"))
+    assert after != before
+    project.edit("shop/models/references.py", '"shop.referred"', '"shop.referring"')
+    assert messages(project.check("shop_far")) == before
+
+
+def test_a_cache_knows_data_among_files_for_browsers(project: Project) -> None:
+    data = "shop_far/static/src/data.xml"
+    (project.root / data).parent.mkdir(parents=True)
+    (project.root / data).write_text(
+        '<odoo><record id="more" model="shop.far"/></odoo>\n', encoding="utf-8"
+    )
+    project.edit("shop_far/__manifest__.py", '"far.xml"', '"far.xml", "./static/src/data.xml"')
+    assert "Success" in project.check("shop_far")
+    project.edit(data, "shop.far", "shop.fra")
+    assert 'Unknown Odoo model "shop.fra"' in project.check("shop_far")
+
+
+def test_a_lone_carriage_return_ends_a_line(project: Project) -> None:
+    """The keys that `create` takes out are found below it."""
+    text = '"""' + "x\r" * 20 + '"""'
+    project.edit("shop/models/written.py", "class Copying(", f"TEXT = {text}\n\n\nclass Copying(")
+    assert 'has no field "lines"' not in project.check("shop")
+
+
 @pytest.mark.parametrize("options", [(), ("--strict",)], ids=["plain", "strict"])
 def test_a_change_inside_of_odoo(tmp_path: Path, options: tuple[str, ...]) -> None:
     """mypy reads a part of Odoo again, and what the plugin adds to its files stays."""
