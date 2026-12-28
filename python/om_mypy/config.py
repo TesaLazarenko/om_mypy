@@ -25,17 +25,23 @@ class ConfigError(Exception):
 
 @dataclass(frozen=True)
 class Config:
-    """Absolute paths of Odoo and of the directories with modules."""
+    """Absolute paths of Odoo, of the directories with modules and of that with the settings."""
 
     odoo: str
     addons: tuple[str, ...]
+    directory: str
+    asked: tuple[str, ...] = ()
+
+    def dump(self, asked: list[str]) -> str:
+        """The settings and the modules to check, for the plugin."""
+        return json.dumps([self.odoo, self.addons, self.directory, asked])
 
 
 def find() -> Config:
     """The settings that the command passes on, or those of the nearest `pyproject.toml`."""
     if passed := os.environ.get(VARIABLE):
-        odoo, addons = json.loads(passed)
-        return Config(odoo, tuple(addons))
+        odoo, addons, directory, asked = json.loads(passed)
+        return Config(odoo, tuple(addons), directory, tuple(asked))
     here = Path.cwd()
     for directory in (here, *here.parents):
         file = directory / "pyproject.toml"
@@ -66,7 +72,9 @@ def _read(section: object, file: Path) -> Config:
     if not isinstance(addons, list) or not all(isinstance(path, str) for path in addons):
         raise ConfigError(f"{file}: addons in [tool.om_mypy] is not a list of paths")
     return Config(
-        _absolute(file.parent, odoo), tuple(_absolute(file.parent, path) for path in addons)
+        _absolute(file.parent, odoo),
+        tuple(_absolute(file.parent, path) for path in addons),
+        str(file.parent),
     )
 
 

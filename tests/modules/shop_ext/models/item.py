@@ -15,7 +15,7 @@ class Item(models.Model):
         reveal_type(self)
         # > int
         reveal_type(self.extra)
-        # > shop.item
+        # > shop:shop.item
         reveal_type(self.child_ids)
         # > int
         reveal_type(self.parent_id.extra)

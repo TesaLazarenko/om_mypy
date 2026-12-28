@@ -5,6 +5,7 @@ from . import item  # isort: skip
 from . import (
     assignments,
     calls,
+    closing,
     declarations,
     domains,
     groups,

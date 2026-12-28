@@ -44,7 +44,7 @@ def expected(root: Path, version: str) -> Answers:
 
 def given(project: Project, output: str) -> Answers:
     """The answers of mypy, written like the comments."""
-    core = Core(str(project.odoo), [str(project.root)])
+    core = Core(str(project.odoo), [str(project.root)], [])
     found: Answers = {}
     for line in output.splitlines():
         message = MESSAGE.fullmatch(line)

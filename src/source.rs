@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet};
 
 use ruff_python_ast::visitor::{self, Visitor};
-use ruff_python_ast::{CmpOp, Expr, Stmt};
+use ruff_python_ast::{CmpOp, Expr, ExprCompare, Stmt};
 use ruff_python_parser::parse_module;
 
 /// An attribute in a file: the line, the column in bytes and the name.
@@ -15,9 +15,8 @@ pub(crate) type Spot = (usize, usize, String);
 /// Facts about a file.
 #[derive(Default)]
 pub(crate) struct Source {
-    /// The texts on the left of `in` and `not in` and the texts passed to calls that look
-    /// something up: `"sale.order" in self.env`, `hasattr(record, "x")`. The file expects that
-    /// such things may be absent.
+    /// The texts with which the file asks whether a model, a field or a module is there:
+    /// `"sale.order" in self.env`, `hasattr(record, "x")`. It expects that they may be absent.
     pub(crate) asked: HashSet<String>,
     /// The texts that attributes are set to or compared with: `order.state = "draft"`,
     /// `order.state in ("draft", "sent")`.
@@ -43,7 +42,40 @@ struct Reader {
     found: Source,
 }
 
-const QUESTIONS: [&str; 5] = ["hasattr", "getattr", "get", "_get", "ensure_installed"];
+/// Calls that always ask.
+const QUESTIONS: [&str; 4] = ["hasattr", "getattr", "_get", "ensure_installed"];
+
+/// The last name of the expression: `fields` of `self.fields`, `env` of `self.env["x"]`.
+fn last_name(expression: &Expr) -> Option<&str> {
+    match expression {
+        Expr::Name(name) => Some(&name.id),
+        Expr::Attribute(attribute) => Some(&attribute.attr),
+        Expr::Call(call) => last_name(&call.func),
+        Expr::Subscript(subscript) => last_name(&subscript.value),
+        _ => None,
+    }
+}
+
+fn has_part(name: &str, parts: &[&str]) -> bool {
+    parts.iter().any(|part| name.contains(part))
+}
+
+/// Whether `….get("x")` looks among the models, the fields or the modules that there are.
+fn holds_names(expression: &Expr) -> bool {
+    last_name(expression).is_some_and(|name| {
+        matches!(name, "env" | "registry" | "pool" | "_fields" | "fields_get")
+            || has_part(name, &["module", "installed", "model"])
+    })
+}
+
+/// Whether `"x" in …` looks into a dict with values, as in `"x" in vals`, and tells nothing about
+/// fields. Of a record it does: `"x" in record`.
+fn holds_values(expression: &Expr) -> bool {
+    const PARTS: [&str; 9] = [
+        "val", "data", "context", "ctx", "kwargs", "param", "post", "default", "result",
+    ];
+    last_name(expression).is_none_or(|name| has_part(name, &PARTS))
+}
 
 impl Reader {
     fn ask(&mut self, expression: &Expr) {
@@ -81,6 +113,25 @@ impl Reader {
         let spot = (line + 1, offset - start, attribute.attr.to_string());
         self.found.keys.entry(spot).or_default().extend(texts);
     }
+
+    fn compare(&mut self, compare: &ExprCompare) {
+        let sides = compare.operands.iter().zip(compare.operands.iter().skip(1));
+        for (operator, (left, right)) in compare.ops.iter().zip(sides) {
+            match operator {
+                CmpOp::In | CmpOp::NotIn => {
+                    if !holds_values(right) {
+                        self.ask(left);
+                    }
+                    self.add_keys(left, right);
+                }
+                CmpOp::Eq | CmpOp::NotEq => {
+                    self.add_keys(left, right);
+                    self.add_keys(right, left);
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 impl<'a> Visitor<'a> for Reader {
@@ -97,29 +148,18 @@ impl<'a> Visitor<'a> for Reader {
 
     fn visit_expr(&mut self, expression: &'a Expr) {
         match expression {
-            Expr::Compare(compare) => {
-                let sides = compare.operands.iter().zip(compare.operands.iter().skip(1));
-                for (operator, (left, right)) in compare.ops.iter().zip(sides) {
-                    match operator {
-                        CmpOp::In | CmpOp::NotIn => {
-                            self.ask(left);
-                            self.add_keys(left, right);
-                        }
-                        CmpOp::Eq | CmpOp::NotEq => {
-                            self.add_keys(left, right);
-                            self.add_keys(right, left);
-                        }
-                        _ => {}
-                    }
-                }
-            }
+            Expr::Compare(compare) => self.compare(compare),
             Expr::Call(call) => {
                 let name = match &*call.func {
                     Expr::Name(name) => name.id.as_str(),
                     Expr::Attribute(attribute) => attribute.attr.as_str(),
                     _ => "",
                 };
-                if QUESTIONS.contains(&name) {
+                let is_lookup = |function: &Expr| match function {
+                    Expr::Attribute(attribute) => holds_names(&attribute.value),
+                    _ => false,
+                };
+                if QUESTIONS.contains(&name) || (name == "get" && is_lookup(&call.func)) {
                     call.arguments.args.iter().for_each(|item| self.ask(item));
                 }
             }
@@ -140,17 +180,19 @@ def f(self):
     if hasattr(self, \"x_flag\"):
         self.state = \"draft\"
     self.modules._get(\"sale\")
+    if vals.get(\"price\") or \"day\" in vals:
+        self.env.get(\"purchase.order\")
 ";
 
     #[test]
     fn questions_are_found_and_uses_are_not() {
         let asked = Source::new(TEXT).asked;
         assert!(
-            ["sale.order", "x_flag", "sale"]
+            ["sale.order", "x_flag", "sale", "purchase.order"]
                 .iter()
                 .all(|name| asked.contains(*name))
         );
-        assert!(!asked.contains("stock.move"));
+        assert_eq!(asked.len(), 4);
     }
 
     #[test]

@@ -249,7 +249,37 @@ def attribute(types: Types, owner: str, name: str, ctx: AttributeContext) -> Typ
             place.fail("odoo-value", error, ctx.context)
     if not ctx.is_lvalue:
         return types.value(place.file, field)
-    return types.accepted(place.file, field)
+    return _assignable(place, field, name, ctx.context)
+
+
+def _assignable(place: Place, field: FieldType, name: str, at: Context) -> Type:
+    """What an assignment to a field takes; Odoo converts texts such as `"5"` to numbers."""
+    accepted = place.types.accepted(place.file, field)
+    is_number = field.value in ("int", "float") and at.column >= 0
+    if is_number and place.types.core.is_set_to_number(place.api.path, (at.line, at.column, name)):
+        return UnionType.make_union([accepted, place.types.named("str")])
+    return accepted
+
+
+def assigned(types: Types, ctx: AttributeContext) -> Type:
+    """`record.name = value` when the class of the records lacks the name."""
+    receiver, target = get_proper_type(ctx.type), ctx.context
+    default = get_proper_type(ctx.default_attr_type)
+    if not isinstance(receiver, Instance) or not isinstance(target, MemberExpr):
+        return default
+    model = types.model_of(receiver.type.fullname)
+    if model is None or not isinstance(default, CallableType):
+        return default
+    place = Place(types, ctx.api)
+    module = place.module or types.viewer(receiver.type.module_name)
+    field = types.core.field(module, model, target.name)
+    if field:
+        kind = _assignable(place, field, target.name, target)
+        return default.copy_modified(arg_types=[*default.arg_types[:-1], kind])
+    error = types.core.attribute_error(place.module, model, target.name, place.api.path)
+    if error and place.module:
+        place.api.fail(error, target, code=ATTR_DEFINED)
+    return default
 
 
 def _missing(place: Place, model: str, name: str, ctx: AttributeContext) -> Type:

@@ -17,6 +17,9 @@ FILE = "good/models/good.py"
 @pytest.mark.parametrize("version", VERSIONS)
 def test_strict(tmp_path: Path, version: str) -> None:
     project = make_project(tmp_path, version, STRICT)
+    if version == "20.0":  # It has moved there.
+        project.edit(FILE, "@tools.ormcache", "@api.ormcache")
+        project.edit(FILE, ", models, tools", ", models")
     options = ("good", *(newer(version) or ("--",)), "--strict")
     assert project.check(*options).startswith("Success")
 

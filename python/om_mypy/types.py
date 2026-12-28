@@ -69,8 +69,11 @@ class Types:
     ) -> None:
         self.core = core
         self.is_daemon = options.fine_grained_incremental
-        self.is_strict = options.disallow_untyped_calls or any(
-            section.get("disallow_untyped_calls") for section in options.per_module_options.values()
+        demands = ("disallow_untyped_calls", "disallow_untyped_decorators")
+        sections = options.per_module_options.values()
+        self.is_strict = any(
+            getattr(options, name) or any(section.get(name) for section in sections)
+            for name in demands
         )
         self.is_analyzing = False
         self.used: dict[str, set[str]] = {}
@@ -134,7 +137,7 @@ class Types:
         cached = self._records.get(key)
         if cached is None or (self.is_daemon and not self._is_fresh(cached)):
             answer = self.core.records(viewer, model)
-            cached = self._assemble(answer) if answer else None
+            cached = self._assemble(model, answer) if answer else None
             if cached is None:
                 return None
             self._records[key] = cached
@@ -149,17 +152,20 @@ class Types:
     def _is_fresh(self, info: TypeInfo) -> bool:
         return all(self.info(one.fullname) is one for one in info.mro[1:])
 
-    def _assemble(self, answer: Records) -> TypeInfo | None:
+    def _assemble(self, model: str, answer: Records) -> TypeInfo | None:
+        """The class of the records. It bears the name of the class that creates the model: every
+        class of the model has that one among its bases, so records of all of them suit it."""
         found = [self.info(name) for name in answer.classes]
         infos = [info for info in found if info]
         if not infos or len(infos) != len(found):
             return None
         first = infos[0]
-        if answer.is_whole:
+        root = next((one for one in infos[::-1] if self.model_of(one.fullname) == model), first)
+        if answer.is_whole and root is first:
             return first
-        whole = TypeInfo(SymbolTable(first.names), first.defn, first.module_name)
-        whole.bases = first.bases
-        whole.mro = merge(whole, infos[1:], first.mro[1:])
+        whole = TypeInfo(SymbolTable(), root.defn, root.module_name)
+        whole.bases = [Instance(first, [])]
+        whole.mro = merge(whole, infos, first.mro[1:])
         whole.metaclass_type = first.metaclass_type
         whole.declared_metaclass = first.declared_metaclass
         whole.fallback_to_any = any(info.fallback_to_any for info in infos)
@@ -210,6 +216,10 @@ class Types:
                 return any_type()
             if name == "records":
                 items.append(self.value(file, field))
+            elif name == "empty":
+                text = self.named("str")
+                if isinstance(text, Instance):
+                    items.append(LiteralType("", text))
             elif not isinstance(kind := self.named(name), AnyType):
                 items.append(kind)
         return UnionType.make_union(items)

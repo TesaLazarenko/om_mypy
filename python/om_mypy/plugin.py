@@ -54,7 +54,7 @@ class OdooPlugin(Plugin):
         options.build_per_module_cache()
         try:
             config = find()
-            self.core = Core(config.odoo, list(config.addons))
+            self.core = Core(config.odoo, list(config.addons), list(config.asked))
         except (ConfigError, ValueError) as error:
             raise SystemExit(f"om_mypy: {error}") from error
         if options.python_version < self.core.python:
@@ -70,6 +70,10 @@ class OdooPlugin(Plugin):
         if self.types.is_daemon and self.core.refresh(file.path):
             self.types.forget()
         module = self.core.module_of(file.fullname)
+        is_odoo = file.fullname == "odoo" or file.fullname.startswith("odoo.")
+        is_foreign = is_odoo and not (module and self.core.is_checked(module))
+        if self.types.is_strict and is_foreign:
+            classes.annotate(self.types, file)
         if module is None or not _uses_odoo(file):
             return []
         packages = [f"odoo.addons.{module}", *self.core.packages(module)]
@@ -126,6 +130,8 @@ class OdooPlugin(Plugin):
             return partial(methods.declared, self.types, kind)
         if owner in ENVIRONMENTS and (model := self.core.environment_model(name)):
             return partial(methods.environment_records, self.types, model)
+        if owner in BASES and name == "__setattr__":
+            return partial(methods.assigned, self.types)
         if owner in BASES or self.types.model_of(owner) is not None:
             return partial(methods.attribute, self.types, owner, name)
         return partial(methods.other_attribute, self.types)

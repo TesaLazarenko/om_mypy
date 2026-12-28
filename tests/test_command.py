@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -57,7 +58,9 @@ def remove_dependency(project: Project) -> None:
 
 
 def remove_import(project: Project) -> None:
-    project.edit("shop_ext/models/__init__.py", "import item, later", "import item")
+    project.edit(
+        "shop_ext/models/__init__.py", "import annotated, item, later", "import annotated, item"
+    )
 
 
 def add_file(project: Project) -> None:
@@ -65,7 +68,15 @@ def add_file(project: Project) -> None:
     (project.root / "shop_ext/models/new.py").write_text(
         text.replace("even_later", "newest"), encoding="utf-8"
     )
-    project.edit("shop_ext/models/__init__.py", "import item, later", "import item, later, new")
+    project.edit(
+        "shop_ext/models/__init__.py", "import annotated, item, later", "import item, later, new"
+    )
+
+
+def rename_outside(project: Project) -> None:
+    """Neither module is among the dependencies of `shop`, whose messages change."""
+    project.edit("shop/models/closing.py", "stage = fields.Char()", "stage_id = fields.Char()")
+    project.edit("shop_far/models/far.py", '_name = "shop.far"', '_name = "shop.fra"')
 
 
 def remove_module(project: Project) -> None:
@@ -84,6 +95,7 @@ CHANGES = [
     remove_dependency,
     remove_import,
     add_file,
+    rename_outside,
     remove_module,
 ]
 
@@ -135,7 +147,14 @@ def test_a_daemon_gives_what_a_clean_run_gives(project: Project) -> None:
     try:
         wanted = clean()
         assert answers() == wanted
-        for change in (change_field, change_method, add_field, add_file, change_mixin):
+        for change in (
+            change_field,
+            change_method,
+            add_field,
+            add_file,
+            change_mixin,
+            rename_outside,
+        ):
             change(project)
             wanted = clean()
             assert answers() == wanted, change
@@ -158,6 +177,46 @@ def test_paths_are_real_for_modules_elsewhere(project: Project, tmp_path_factory
     )
     output = Project(here, project.odoo).check("shop_far", "shop_ext")
     assert f"{project.root}/shop_ext/models/item.py:" in output
+
+
+def test_settings_are_found_from_a_directory_below(project: Project) -> None:
+    config = project.root / "pyproject.toml"
+    text = config.read_text(encoding="utf-8")
+    settings = '[tool.mypy]\nplugins = ["om_mypy.plugin"]\ncheck_untyped_defs = true\n'
+    override = '[[tool.mypy.overrides]]\nmodule = "odoo.addons.shop_ext.*"\nignore_errors = true\n'
+    config.write_text(text + settings + override, encoding="utf-8")
+    assert "shop_ext/" not in project.check()
+    assert "shop_ext/" not in Project(project.root / "shop", project.odoo).check()
+    config.write_text(text + override, encoding="utf-8")
+    assert 'add "om_mypy.plugin" to plugins' in project.start().communicate()[1]
+
+
+def test_output_for_programs_has_real_paths(project: Project) -> None:
+    lines = project.check("shop", "--", "--output=json").splitlines()
+    files = {json.loads(line)["file"] for line in lines if line.startswith("{")}
+    assert ITEM.replace("item", "values") in files
+    assert all(file.startswith("shop/") for file in files)
+
+
+def test_a_broken_manifest_is_reported(project: Project) -> None:
+    (project.root / "shop_far" / "__manifest__.py").write_text("{", encoding="utf-8")
+    process = project.start("shop_ext")
+    output, _ = process.communicate()
+    assert "shop_far/__manifest__.py:1: error: Odoo cannot read the manifest" in output
+    assert process.returncode == 1
+
+
+def test_an_unavailable_module_is_named(project: Project) -> None:
+    project.edit("shop_ext/__manifest__.py", '"depends": [', '"depends": ["absent", ')
+    output, notes = project.start("shop_ext").communicate()
+    assert "shop_ext is checked only in part: depends on absent, which is not loaded" in notes
+    assert "shop_ext/models/item.py:28: error:" in output
+
+
+def test_a_directory_without_modules_is_reported(project: Project) -> None:
+    for module in project.root.glob("shop*"):
+        module.rename(project.root.parent / f"elsewhere_{module.name}")
+    assert "no modules in" in project.start().communicate()[1]
 
 
 def test_commands_can_run_at_the_same_time(project: Project) -> None:

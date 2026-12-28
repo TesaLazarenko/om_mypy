@@ -10,7 +10,10 @@ from collections.abc import Iterator
 from mypy.errorcodes import ATTR_DEFINED, ErrorCode
 from mypy.nodes import (
     ARG_POS,
+    ARG_STAR,
+    ARG_STAR2,
     GDEF,
+    MISSING_FALLBACK,
     Argument,
     AssignmentStmt,
     Block,
@@ -28,6 +31,7 @@ from mypy.nodes import (
     MypyFile,
     NameExpr,
     RefExpr,
+    Statement,
     StrExpr,
     SymbolTableNode,
     TryStmt,
@@ -73,6 +77,9 @@ CALLABLE = "_OmMypyCallable"
 ITERATOR = "_OmMypyIterator"
 SELF = "_OmMypySelf"
 
+# Functions of Odoo that return a decorator and do not say so.
+RETURN_DECORATORS = frozenset({"ondelete", "route", "standalone", "tagged", "users"})
+
 # Attributes of every model that a model may compute in a property: Odoo only reads them.
 COMPUTED = ("_order", "_rec_names_search", "_table_query")
 
@@ -84,8 +91,6 @@ def set_bases(types: Types, ctx: ClassDefContext) -> None:
     if answer is None:
         return
     _add_field_classes(types, ctx.api)
-    if types.is_strict:
-        _annotate(ctx)
     found = [_info(ctx.api, name) for name in answer.classes if name != info.fullname]
     infos = [one for one in found if one]
     if len(infos) != len(found) and not ctx.api.final_iteration:
@@ -216,9 +221,13 @@ def declare_assigned(cls: ClassDef) -> list[MemberExpr]:
 def functions(cls: ClassDef) -> Iterator[FuncDef]:
     """The methods that a class writes."""
     for statement in cls.defs.body:
-        function = statement.func if isinstance(statement, Decorator) else statement
-        if isinstance(function, FuncDef):
+        if function := _function(statement):
             yield function
+
+
+def _function(statement: Statement) -> FuncDef | None:
+    function = statement.func if isinstance(statement, Decorator) else statement
+    return function if isinstance(function, FuncDef) else None
 
 
 def open_domains(cls: ClassDef) -> None:
@@ -369,8 +378,6 @@ def add_attributes(types: Types, ctx: ClassDefContext) -> None:
     if info.fullname in BASES:
         _type_iteration(ctx)
         _widen_flags(ctx.cls)
-        if types.is_strict:
-            _annotate(ctx)
     for name, kind in types.core.attributes(info.fullname):
         if name in info.names:
             continue
@@ -417,9 +424,11 @@ def open_class(ctx: ClassDefContext) -> None:
     name = Argument(Var("name", text), text, None, ARG_POS)
     value = Argument(Var("value", any_type()), any_type(), None, ARG_POS)
     add_method_to_class(ctx.api, ctx.cls, "__getattr__", [name], any_type())
-    if ctx.cls.fullname not in BASES:
-        nothing = NoneType()
-        add_method_to_class(ctx.api, ctx.cls, "__setattr__", [name, value], nothing)
+    # mypy asks the plugin about an unknown name in an assignment only if the method is decorated.
+    is_model = ctx.cls.fullname in BASES
+    add_method_to_class(
+        ctx.api, ctx.cls, "__setattr__", [name, value], NoneType(), is_staticmethod=is_model
+    )
 
 
 def type_decorators(types: Types, api: SemanticAnalyzerPluginInterface) -> None:
@@ -465,21 +474,42 @@ def _type_iteration(ctx: ClassDefContext) -> None:
         function.type = function.unanalyzed_type = kind
 
 
-def _annotate(ctx: ClassDefContext) -> None:
-    """`--strict` forbids calls of functions without annotations, also of those that only their
-    authors can annotate."""
-    api = ctx.api
-    assert isinstance(api, SemanticAnalyzer)
-    if api.errors.file not in api.errors.ignored_files:
-        return
-    fallback = api.named_type("builtins.function")
-    for function in functions(ctx.cls):
-        if function.type is None:
-            any_types: list[Type] = [any_type()] * len(function.arg_kinds)
-            kind = CallableType(
-                any_types, function.arg_kinds, function.arg_names, any_type(), fallback
-            )
-            function.type = function.unanalyzed_type = kind
+def annotate(types: Types, file: MypyFile) -> None:
+    """`--strict` forbids calls of functions and decorators without annotations, also of those that
+    only their authors can annotate."""
+    plain, makers = types.core.decorators()
+    typed_later = {"__iter__", *plain, *makers}
+    for node in file.defs:
+        found = functions(node) if isinstance(node, ClassDef) else [_function(node)]
+        for function in found:
+            if function and function.name not in typed_later:
+                _annotate(function)
+
+
+def _annotate(function: FuncDef) -> None:
+    kind = function.type
+    made = _any_function() if function.name in RETURN_DECORATORS else any_type()
+    if kind is None:
+        count = len(function.arg_kinds)
+        fallback = Instance(MISSING_FALLBACK, [])
+        kind = CallableType(
+            [any_type()] * count, function.arg_kinds, function.arg_names, made, fallback
+        )
+    elif isinstance(kind, CallableType) and isinstance(kind.ret_type, AnyType):
+        kind = kind.copy_modified(ret_type=made)
+    function.type = function.unanalyzed_type = kind
+
+
+def _any_function() -> CallableType:
+    """`Callable[..., Any]`."""
+    return CallableType(
+        [any_type(), any_type()],
+        [ARG_STAR, ARG_STAR2],
+        [None, None],
+        any_type(),
+        Instance(MISSING_FALLBACK, []),
+        is_ellipsis_args=True,
+    )
 
 
 def _widen_flags(cls: ClassDef) -> None:

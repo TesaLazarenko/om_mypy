@@ -3,7 +3,7 @@
 
 //! A directory in which mypy finds every module as `odoo.addons.<name>`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
@@ -11,7 +11,7 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process;
 
-use om_struct::Project;
+use om_struct::{Problem, Project, Snapshot};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use ruff_python_ast::{Expr, Stmt};
@@ -23,11 +23,15 @@ const MARK: &str = ".om_mypy";
 /// How the names of entries begin that are not in their place yet.
 const TEMPORARY: &str = ".new-";
 
-/// Makes the directory and gives the names of the modules that `addons` hold. What is already
-/// right stays as it is, so that commands that run at the same time do not disturb each other.
+/// What Python gets: the names of the modules that `addons` hold, messages about manifests that
+/// cannot be read, and why Odoo does not load some modules.
+type Laid = (Vec<String>, Vec<String>, HashMap<String, String>);
+
+/// Makes the directory. What is already right stays as it is, so that commands that run at the same
+/// time do not disturb each other.
 #[pyfunction]
 #[expect(clippy::needless_pass_by_value, reason = "Python gives the paths away")]
-pub(crate) fn lay_out(root: PathBuf, odoo: PathBuf, addons: Vec<PathBuf>) -> PyResult<Vec<String>> {
+pub(crate) fn lay_out(root: PathBuf, odoo: PathBuf, addons: Vec<PathBuf>) -> PyResult<Laid> {
     let project = Project::open(&odoo, addons.iter()).map_err(|error| crate::core::fail(&error))?;
     let snapshot = project.snapshot();
     let package = root.join("odoo");
@@ -74,7 +78,43 @@ pub(crate) fn lay_out(root: PathBuf, odoo: PathBuf, addons: Vec<PathBuf>) -> PyR
         }
     }
     inner.remove_others()?;
-    Ok(names)
+    Ok((names, unreadable(&snapshot, &own), unavailable(&snapshot)))
+}
+
+fn unavailable(snapshot: &Snapshot) -> HashMap<String, String> {
+    let reason = |problem| match problem {
+        Problem::UnavailableModule { module, reason, .. } => {
+            Some((module.to_string(), reason.to_string()))
+        }
+        _ => None,
+    };
+    snapshot.problems().into_iter().filter_map(reason).collect()
+}
+
+/// Messages about modules in the directories that Odoo cannot load for their manifests.
+fn unreadable(snapshot: &Snapshot, addons: &[PathBuf]) -> Vec<String> {
+    let is_own = |manifest: &Path| {
+        let directory = manifest.parent().and_then(Path::parent);
+        let directory = directory.and_then(|path| fs::canonicalize(path).ok());
+        directory.is_some_and(|path| addons.contains(&path))
+    };
+    let message = |problem| match problem {
+        Problem::UnreadableManifest {
+            path,
+            line,
+            message,
+            ..
+        } if is_own(&path) => Some(format!(
+            "{}:{line}: error: Odoo cannot read the manifest: {message}  [syntax]",
+            path.display()
+        )),
+        _ => None,
+    };
+    snapshot
+        .problems()
+        .into_iter()
+        .filter_map(message)
+        .collect()
 }
 
 /// A directory and the names that belong into it.

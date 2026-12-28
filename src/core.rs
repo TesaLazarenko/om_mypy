@@ -3,9 +3,10 @@
 
 //! The questions of the plugin.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -48,7 +49,18 @@ struct State {
     sources: HashMap<PathBuf, Arc<Source>>,
     field_classes: Vec<String>,
     /// The names that classes in directories of tests give to models; read when asked for.
-    test_models: Option<HashSet<String>>,
+    test_models: Option<Arc<HashSet<String>>>,
+    /// Found when asked for.
+    provided: Option<Arc<Provided>>,
+}
+
+/// What models give to the abstract models that they take in.
+#[derive(Default)]
+struct Provided {
+    /// The abstract models behind each name of a member.
+    names: HashMap<String, BTreeSet<String>>,
+    /// Abstract models that something unreadable takes in: it may give them any name.
+    vague: BTreeSet<String>,
 }
 
 /// Everything the plugin knows about Odoo.
@@ -56,6 +68,10 @@ struct State {
 pub(crate) struct Core {
     project: Mutex<Project>,
     state: Mutex<State>,
+    /// The directories with the modules of the user.
+    addons: Vec<PathBuf>,
+    /// The modules that the command names.
+    asked: Vec<String>,
 }
 
 pub(crate) fn fail(error: &om_struct::Error) -> PyErr {
@@ -72,6 +88,7 @@ impl State {
             began,
             field_classes: field_classes(&snapshot),
             test_models: None,
+            provided: None,
             snapshot,
             views: HashMap::new(),
             sources: HashMap::new(),
@@ -128,21 +145,57 @@ impl Core {
 
     /// Whether some model that takes in the abstract one gives the name.
     pub(crate) fn is_provided(&self, mixin: &str, name: &str) -> bool {
+        let provided = self.provided();
+        let has = |found: &BTreeSet<String>| found.contains(mixin);
+        has(&provided.vague) || provided.names.get(name).is_some_and(has)
+    }
+
+    fn provided(&self) -> Arc<Provided> {
         let whole = self.whole_view();
-        whole.models().any(|model| {
-            let takes_in = |class: DefinitionRef<'_>| model_name(&class) == Some(mixin);
-            !matches!(model.member(name), Lookup::Absent) && model.linearization().any(takes_in)
-        })
+        let mut state = lock(&self.state);
+        Arc::clone(
+            state
+                .provided
+                .get_or_insert_with(|| Arc::new(Provided::new(&whole))),
+        )
     }
 
     /// Whether a test declares the model: tests load such classes themselves.
     fn is_test_model(&self, model: &str) -> bool {
+        self.test_models().contains(model)
+    }
+
+    fn test_models(&self) -> Arc<HashSet<String>> {
         let mut state = lock(&self.state);
         let state = &mut *state;
-        state
+        let found = state
             .test_models
-            .get_or_insert_with(|| test_models(&state.snapshot))
-            .contains(model)
+            .get_or_insert_with(|| Arc::new(test_models(&state.snapshot)));
+        Arc::clone(found)
+    }
+
+    /// What modules outside of the dependencies tell about the words in the files of a module:
+    /// messages name the owner of a model and trust mixins whose models have a name.
+    fn hash_outside(&self, module: &str, hasher: &mut DefaultHasher) {
+        let snapshot = self.snapshot();
+        let Some(module) = snapshot.module(module) else {
+            return;
+        };
+        let provided = self.provided();
+        let test_models = self.test_models();
+        let whole = self.whole_view();
+        provided.vague.hash(hasher);
+        for word in words(Path::new(module.path())) {
+            let mixins = provided.names.get(&word);
+            let model = whole.model(&word).found();
+            let is_in_tests = test_models.contains(&word);
+            if mixins.is_some() || model.is_some() || is_in_tests {
+                (&word, mixins, is_in_tests).hash(hasher);
+                for owner in model.iter().flat_map(ModelRef::declared_by) {
+                    owner.name().hash(hasher);
+                }
+            }
+        }
     }
 
     /// Why a module cannot use a model.
@@ -174,6 +227,66 @@ impl Core {
     }
 }
 
+impl Provided {
+    fn new(whole: &View) -> Self {
+        let mut found = Self::default();
+        for model in whole.models() {
+            let mixins: BTreeSet<_> = model
+                .linearization()
+                .filter_map(|class| model_name(&class).map(str::to_owned))
+                .filter(|name| name != model.name())
+                .collect();
+            if mixins.is_empty() {
+                continue;
+            }
+            if !model.gaps().is_empty() {
+                found.vague.extend(mixins.iter().cloned());
+            }
+            let written = model.linearization().flat_map(|class| class.members());
+            let written = written.map(|member| member.name());
+            for name in written.chain(model.fields().map(|field| field.name())) {
+                let known = found.names.entry(name.to_owned()).or_default();
+                known.extend(mixins.iter().cloned());
+            }
+        }
+        found
+    }
+}
+
+/// The files of Python in a directory and below, apart from links and hidden directories: the
+/// cache of mypy has links back to the modules.
+fn python_files(directory: PathBuf) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut directories = vec![directory];
+    while let Some(directory) = directories.pop() {
+        for entry in fs::read_dir(directory).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let is_hidden = entry.file_name().as_encoded_bytes().starts_with(b".");
+            let is_directory = entry.file_type().is_ok_and(|kind| kind.is_dir());
+            if is_directory && !is_hidden {
+                directories.push(path);
+            } else if path.extension().is_some_and(|end| end == "py") {
+                found.push(path);
+            }
+        }
+    }
+    found
+}
+
+/// The names in the files of a module, with dots and without.
+fn words(module: &Path) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    for file in python_files(module.to_owned()) {
+        let text = fs::read_to_string(file).unwrap_or_default();
+        let is_part = |part: char| part.is_alphanumeric() || part == '_' || part == '.';
+        for word in text.split(|part| !is_part(part)) {
+            found.extend(word.split('.').map(str::to_owned));
+            found.insert(word.to_owned());
+        }
+    }
+    found
+}
+
 fn now() -> i64 {
     let since = SystemTime::now().duration_since(UNIX_EPOCH);
     since.map_or(0, |time| time.as_secs().cast_signed())
@@ -203,26 +316,18 @@ fn field_classes(snapshot: &Snapshot) -> Vec<String> {
 
 /// The texts of `_name = "…"` in the directories of tests.
 fn test_models(snapshot: &Snapshot) -> HashSet<String> {
-    let mut found = HashSet::new();
-    let mut directories: Vec<_> = snapshot
+    let tests = snapshot
         .modules()
-        .map(|module| Path::new(module.path()).join("tests"))
-        .collect();
-    while let Some(directory) = directories.pop() {
-        for entry in fs::read_dir(directory).into_iter().flatten().flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                directories.push(path);
-            } else if path.extension().is_some_and(|end| end == "py") {
-                let text = fs::read_to_string(path).unwrap_or_default();
-                let names = text.lines().filter_map(|line| {
-                    let value = line.trim_start().strip_prefix("_name = ")?;
-                    let quote = value.chars().next()?;
-                    value.strip_prefix(quote)?.split(quote).next()
-                });
-                found.extend(names.map(str::to_owned));
-            }
-        }
+        .flat_map(|module| python_files(Path::new(module.path()).join("tests")));
+    let mut found = HashSet::new();
+    for file in tests {
+        let text = fs::read_to_string(file).unwrap_or_default();
+        let names = text.lines().filter_map(|line| {
+            let value = line.trim_start().strip_prefix("_name = ")?;
+            let quote = value.chars().next()?;
+            value.strip_prefix(quote)?.split(quote).next()
+        });
+        found.extend(names.map(str::to_owned));
     }
     found
 }
@@ -255,13 +360,20 @@ fn extra_fields(model: &ModelRef<'_>, classes: &[String]) -> Vec<String> {
 #[pymethods]
 impl Core {
     #[new]
-    fn new(odoo: PathBuf, addons: Vec<PathBuf>) -> PyResult<Self> {
+    #[expect(clippy::needless_pass_by_value, reason = "Python gives the paths away")]
+    fn new(odoo: PathBuf, addons: Vec<PathBuf>, asked: Vec<String>) -> PyResult<Self> {
         let began = now();
-        let project = Project::open(odoo, addons).map_err(|error| fail(&error))?;
+        let project = Project::open(odoo, &addons).map_err(|error| fail(&error))?;
+        let addons = addons
+            .iter()
+            .map(fs::canonicalize)
+            .collect::<io::Result<_>>()?;
         let state = State::new(project.snapshot(), began);
         Ok(Self {
             project: Mutex::new(project),
             state: Mutex::new(state),
+            addons,
+            asked,
         })
     }
 
@@ -318,6 +430,17 @@ impl Core {
         snapshot.module(module).map(|found| found.name().to_owned())
     }
 
+    /// Whether messages about the module are for the user: it is in one of the directories or was
+    /// named in the command.
+    fn is_checked(&self, module: &str) -> bool {
+        self.asked.iter().any(|name| name == module)
+            || self.snapshot().module(module).is_some_and(|module| {
+                let parent = Path::new(module.path()).parent();
+                let parent = parent.and_then(|parent| fs::canonicalize(parent).ok());
+                parent.is_some_and(|parent| self.addons.contains(&parent))
+            })
+    }
+
     /// The packages whose classes the files of a module see.
     fn packages(&self, module: &str) -> Vec<String> {
         let snapshot = self.snapshot();
@@ -339,12 +462,15 @@ impl Core {
     fn fingerprint(&self, module: &str) -> String {
         let mut hasher = DefaultHasher::new();
         env!("CARGO_PKG_VERSION").hash(&mut hasher);
-        for module in self.snapshot().modules() {
-            module.name().hash(&mut hasher);
+        for other in self.snapshot().modules() {
+            other.name().hash(&mut hasher);
         }
         self.field_classes().hash(&mut hasher);
         if let Some(view) = self.view(module) {
             view.fingerprint().hash(&mut hasher);
+        }
+        if self.is_checked(module) {
+            self.hash_outside(module, &mut hasher);
         }
         format!("{:016x}", hasher.finish())
     }
@@ -512,6 +638,15 @@ impl Core {
         texts
             .filter_map(|key| self.key_error(module, model, name, key))
             .collect()
+    }
+
+    /// Whether a file sets the attribute to a text that Odoo reads as a number: `"5"`.
+    #[expect(clippy::needless_pass_by_value, reason = "Python gives the place away")]
+    fn is_set_to_number(&self, path: &str, spot: Spot) -> bool {
+        let source = self.source(path);
+        source.keys.get(&spot).is_some_and(|texts| {
+            !texts.is_empty() && texts.iter().all(|text| text.trim().parse::<f64>().is_ok())
+        })
     }
 
     /// Names with types that Odoo puts on a class of its own.

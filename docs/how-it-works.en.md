@@ -40,6 +40,9 @@ records of its own for every module.
 **Fields.** A field is declared as `Any`, and the plugin gives the type when mypy reads or sets the attribute. Reading and
 setting have different types: a `Date` field reads as `date | Literal[False]` and also takes a text.
 
+**Records in annotations.** The class that creates a model stands for its records in every module: the records that your
+module sees suit it, and a variable with such an annotation has the fields from other modules too.
+
 **What is missing.** mypy asks about a name that the classes lack through `__getattr__`. The plugin reports a mistake only
 when `om_struct` is sure that there is no such name. The models that inherit an abstract model may have the name: then
 the plugin says nothing.
@@ -47,7 +50,8 @@ the plugin says nothing.
 ## The cache and the daemon
 
 Every file depends on the packages of the modules that its module depends on, and a fingerprint of the structure of the
-module is a part of the data of the cache. When a dependency gets a field, mypy checks the files that see it even if they
+module is a part of the data of the cache. It includes what is known outside of the dependencies about the names in the
+files of the module: which module has a model, and which models that inherit an abstract one have such a name. When a dependency gets a field, mypy checks the files that see it even if they
 have not changed themselves.
 
 `dmypy` works the same way: before a check the plugin reads the sources again if some file is newer than what it knows.
@@ -56,9 +60,9 @@ the mistakes of Odoo itself as well.
 
 ## Strict mode
 
-`--strict` demands annotations that you cannot add to Odoo. So for files of others the plugin takes methods of models as
-annotated with `Any`, allows the names that `odoo.fields` takes from other files and does not report calls of functions of
-Odoo without annotations. Your own functions are checked with the full strict mode.
+`--strict` demands annotations that you cannot add to Odoo. So in the files of Odoo and of others' modules the plugin takes
+all functions and decorators (`http.route`, `ormcache`, `users`) as annotated with `Any` and allows the names that
+`odoo.fields` takes from other files. Your own functions are checked with the full strict mode.
 
 ## Limits
 

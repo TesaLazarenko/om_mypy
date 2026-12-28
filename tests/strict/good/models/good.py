@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from odoo import _, api, fields, models
+from odoo import _, api, fields, models, tools
 from odoo.exceptions import UserError
 
 
@@ -48,6 +48,16 @@ class Good(models.Model):
     def _check_name(self) -> None:
         if self.search_count([("name", "=", self.name)]) > 1:
             raise UserError(self.env._("Twice") if hasattr(self.env, "_") else _("Twice"))
+
+    @api.ondelete(at_uninstall=False)
+    def _unlink_except_named(self) -> None:
+        if any(self.mapped("name")):
+            raise UserError(_("Named"))
+
+    @api.model
+    @tools.ormcache("name")
+    def _cached(self, name: str) -> int:
+        return self.search([("name", "=", name)], limit=1).id
 
 
 class Partner(models.Model):

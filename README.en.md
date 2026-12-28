@@ -77,7 +77,7 @@ addons = ["."]
 | `odoo` | the directory that holds the package `odoo`: a clone of the Odoo repository or `site-packages`. The standard modules are added automatically |
 | `addons` | the directories that **hold** modules: yours and those of OCA. Without the key it is the directory of `pyproject.toml` |
 
-Paths are relative to the directory of `pyproject.toml`. Then:
+Paths are relative to the directory of `pyproject.toml`. Run the command there or in any directory below:
 
 ```bash
 om-mypy
@@ -95,7 +95,8 @@ The first run takes longer: mypy reads Odoo and the dependencies of the modules.
 ### Your own settings of mypy
 
 Without them `om-mypy` switches on `check_untyped_defs` and `ignore_missing_imports`. If the project has a `mypy.ini` or
-a section `[tool.mypy]`, those are used, so add the plugin there:
+a section `[tool.mypy]`, those are used, so add the plugin there. They are looked for from the current directory up to the
+one with `[tool.om_mypy]`.
 
 ```toml
 [tool.mypy]
@@ -124,8 +125,11 @@ An empty field reads as `False` in Odoo, so an optional text field has the type 
 - **Fields from the database** and Odoo Studio (`x_…`) are unknown: the code does not have them.
 - **A dict in a variable.** After `vals = {"name": "x"}` mypy takes all values for texts and objects to
   `vals["price"] = 1`. The annotation `vals: dict[str, Any] = {…}` helps.
+- **Unavailable modules.** If Odoo cannot load a module (a dependency is missing, `installable: False`, another version),
+  the command says so and checks it in part.
 - **Optional modules.** When a file asks whether a model or a field is there (`"sale.order" in self.env`,
-  `hasattr(self, "x")`, `"x" in self._fields`), the plugin says nothing about this name in the whole file.
+  `hasattr(self, "x")`, `"x" in self._fields`, `"x" in record`), the plugin says nothing about this name in the whole
+  file. A look into values (`"x" in vals`, `vals.get("x")`) is not such a question.
 
 All limits and how everything works: [docs/how-it-works.en.md](docs/how-it-works.en.md).
 
