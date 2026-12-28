@@ -15,10 +15,15 @@ mod layout;
 mod names;
 mod orm;
 mod source;
+mod stamp;
 
 /// The compiled part of the package `om_mypy`.
 #[pyo3::pymodule]
 mod _native {
+    use std::path::PathBuf;
+
+    use pyo3::prelude::*;
+
     #[pymodule_export]
     #[expect(non_upper_case_globals, reason = "a name of Python")]
     const __version__: &str = env!("CARGO_PKG_VERSION");
@@ -29,4 +34,10 @@ mod _native {
     use crate::core::{Core, Records};
     #[pymodule_export]
     use crate::field::FieldType;
+
+    /// A number that differs when a file that the core may read changes.
+    #[pyfunction]
+    fn stamp(python: Python<'_>, odoo: PathBuf, addons: Vec<PathBuf>) -> u64 {
+        python.detach(move || crate::stamp::stamp(&odoo, addons))
+    }
 }

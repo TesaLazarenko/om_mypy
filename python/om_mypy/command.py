@@ -22,6 +22,7 @@ from pathlib import Path
 from om_mypy import __version__
 from om_mypy._native import Core
 from om_mypy.config import VARIABLE, ConfigError, find
+from om_mypy.remembered import Known, Remembered, key_of, recall, remember
 
 # A section of mypy in one of its files: `[mypy]`, `[mypy-odoo.*]`, `[[tool.mypy.overrides]]`.
 SECTION = re.compile(r"^\[+(tool\.)?mypy[\].-]", re.MULTILINE)
@@ -75,17 +76,32 @@ def _check(root: Path, asked: list[str], options: list[str], is_broken: mmap) ->
     try:
         config = replace(find(), asked=tuple(asked))
         settings = _config(root, Path(config.directory))
+
         # The structure is read while Python imports mypy, and fingerprints are found while mypy
         # looks for files.
+        def read() -> Core:
+            return Core(config.odoo, list(config.addons), asked)
+
+        def look() -> tuple[list[object], Known | None, Core | None]:
+            key = key_of(config)
+            known = recall(root, key)
+            return key, known, None if known else read()
+
         pool = ThreadPoolExecutor(1)
-        reading = pool.submit(Core, config.odoo, list(config.addons), asked)
+        looking = pool.submit(look)
         from mypy.__main__ import console_entry  # noqa: PLC0415
 
         from om_mypy import plugin  # noqa: PLC0415
 
-        core = plugin.ready = reading.result()
-        pool.submit(core.prepare)
-        own, broken, unavailable = core.lay_out(root)
+        key, known, core = looking.result()
+        if core:
+            pool.submit(core.prepare)
+            own, broken, unavailable = laid = core.lay_out(root)
+            answers = pool.submit(remember, root, key, core, laid)
+        elif known:
+            own, broken, unavailable = known.own, known.broken, known.unavailable
+            answers = pool.submit(lambda: known)
+        plugin.ready = Remembered(root, answers, read, core).as_core()
     except (ConfigError, ValueError, OSError) as error:
         print(f"om-mypy: {error}", file=sys.stderr)
         return 2

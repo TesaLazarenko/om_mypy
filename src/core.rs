@@ -336,7 +336,13 @@ impl Core {
         if let Some(known) = lock(&self.state).view_fingerprints.get(module) {
             return *known;
         }
-        let found = self.view(module).map(|view| view.fingerprint());
+        // The files of Odoo are only followed, so most of their views are needed once.
+        let found = if self.is_checked(module) {
+            self.view(module).map(|view| view.fingerprint())
+        } else {
+            let view = self.snapshot().view(module).ok();
+            view.map(|view| view.fingerprint())
+        };
         let mut state = lock(&self.state);
         state.view_fingerprints.insert(module.to_owned(), found);
         found
@@ -606,7 +612,7 @@ fn python_files(directory: PathBuf) -> Vec<PathBuf> {
     files_with(directory, &["py"])
 }
 
-fn files_with(directory: PathBuf, ends: &[&str]) -> Vec<PathBuf> {
+pub(crate) fn files_with(directory: PathBuf, ends: &[&str]) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let mut directories = vec![directory];
     while let Some(directory) = directories.pop() {
@@ -657,7 +663,7 @@ fn words(text: &str) -> HashSet<String> {
 }
 
 /// Does the same with every item on all cores; the results are in the order of the items.
-fn in_parallel<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+pub(crate) fn in_parallel<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let cores = thread::available_parallelism().map_or(1, NonZero::get);
     let next = AtomicUsize::new(0);
     // A free thread takes the next item: some take much longer than others.
@@ -858,6 +864,24 @@ impl Core {
         } else {
             (3, 10)
         }
+    }
+
+    fn module_names(&self) -> Vec<String> {
+        let snapshot = self.snapshot();
+        let names = snapshot.modules().map(|module| module.name().to_owned());
+        names.collect()
+    }
+
+    /// What a repeated run asks: the fingerprints of all modules that it can meet, and which of
+    /// the modules are checked.
+    fn fingerprints(&self, python: Python<'_>) -> HashMap<String, (String, bool)> {
+        python.detach(|| self.find_fingerprints());
+        let found = lock(&self.state).fingerprints.clone();
+        let with_check = |(name, fingerprint): (String, String)| {
+            let is_checked = self.is_checked(&name);
+            (name, (fingerprint, is_checked))
+        };
+        found.into_iter().map(with_check).collect()
     }
 
     /// The names that modules add to `odoo.fields`.
