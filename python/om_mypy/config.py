@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import os
 import sys
-from dataclasses import dataclass
+from dataclasses import astuple, dataclass
 from pathlib import Path
 
 if sys.version_info >= (3, 11):
@@ -32,9 +32,9 @@ class Config:
     directory: str
     asked: tuple[str, ...] = ()
 
-    def dump(self, asked: list[str]) -> str:
-        """The settings and the modules to check, for the plugin."""
-        return json.dumps([self.odoo, self.addons, self.directory, asked])
+    def dump(self) -> str:
+        """The settings for the plugin in another process."""
+        return json.dumps(astuple(self))
 
 
 def find() -> Config:

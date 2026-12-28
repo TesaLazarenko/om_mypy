@@ -54,8 +54,7 @@ class OdooPlugin(Plugin):
         options.per_module_options.setdefault("odoo.addons.*.tests.*", {})["preserve_asts"] = True
         options.build_per_module_cache()
         try:
-            config = find()
-            self.core = Core(config.odoo, list(config.addons), list(config.asked))
+            self.core = _core()
         except (ConfigError, ValueError) as error:
             raise SystemExit(f"om_mypy: {error}") from error
         if options.python_version < self.core.python:
@@ -192,6 +191,19 @@ class OdooPlugin(Plugin):
         return owner in BASES or (
             owner.startswith("odoo.addons.") and self.types.model_of(owner) is not None
         )
+
+
+# The core that the command has made for its own needs, for the first plugin.
+ready: Core | None = None
+
+
+def _core() -> Core:
+    global ready
+    core, ready = ready, None
+    if core is None:
+        config = find()
+        core = Core(config.odoo, list(config.addons), list(config.asked))
+    return core
 
 
 def _uses_odoo(file: MypyFile) -> bool:

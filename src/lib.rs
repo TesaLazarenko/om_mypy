@@ -28,6 +28,4 @@ mod _native {
     use crate::core::{Core, Records};
     #[pymodule_export]
     use crate::field::FieldType;
-    #[pymodule_export]
-    use crate::layout::lay_out;
 }

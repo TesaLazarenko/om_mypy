@@ -11,7 +11,7 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process;
 
-use om_struct::{Problem, Project, Snapshot};
+use om_struct::{Problem, Snapshot};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use ruff_python_ast::{Expr, Stmt};
@@ -25,23 +25,24 @@ const TEMPORARY: &str = ".new-";
 
 /// What Python gets: the names of the modules that `addons` hold, messages about manifests that
 /// cannot be read, and why Odoo does not load some modules.
-type Laid = (Vec<String>, Vec<String>, HashMap<String, String>);
+pub(crate) type Laid = (Vec<String>, Vec<String>, HashMap<String, String>);
 
 /// Makes the directory. What is already right stays as it is, so that commands that run at the same
 /// time do not disturb each other.
-#[pyfunction]
-#[expect(clippy::needless_pass_by_value, reason = "Python gives the paths away")]
-pub(crate) fn lay_out(root: PathBuf, odoo: PathBuf, addons: Vec<PathBuf>) -> PyResult<Laid> {
-    let project = Project::open(&odoo, addons.iter()).map_err(|error| crate::core::fail(&error))?;
-    let snapshot = project.snapshot();
+pub(crate) fn lay_out(
+    snapshot: &Snapshot,
+    odoo: &Path,
+    addons: &[PathBuf],
+    root: &Path,
+) -> PyResult<Laid> {
     let package = root.join("odoo");
     if package.exists() && !root.join(MARK).exists() {
         let message = format!("{} was not made by om_mypy", root.display());
         return Err(PyValueError::new_err(message));
     }
     // The mark comes first: another command that sees the package looks for it.
-    fs::create_dir_all(&root)?;
-    Directory::new(&root).write(MARK, "")?;
+    fs::create_dir_all(root)?;
+    Directory::new(root).write(MARK, "")?;
     let modules = package.join("addons");
     fs::create_dir_all(&modules)?;
 
@@ -55,15 +56,11 @@ pub(crate) fn lay_out(root: PathBuf, odoo: PathBuf, addons: Vec<PathBuf>) -> PyR
         }
     }
     if !top.names.contains(OsStr::new("__init__.py")) {
-        top.write("__init__.pyi", &package_names(&odoo)?)?;
+        top.write("__init__.pyi", &package_names(odoo)?)?;
         top.names.insert("__init__.pyi".into());
     }
     top.remove_others()?;
 
-    let own: Vec<_> = addons
-        .iter()
-        .map(fs::canonicalize)
-        .collect::<io::Result<_>>()?;
     let mut inner = Directory::new(&modules);
     inner.write("__init__.py", "")?;
     inner.names.insert("__init__.py".into());
@@ -73,13 +70,13 @@ pub(crate) fn lay_out(root: PathBuf, odoo: PathBuf, addons: Vec<PathBuf>) -> PyR
         let is_own = Path::new(module.path())
             .parent()
             .and_then(|parent| fs::canonicalize(parent).ok())
-            .is_some_and(|parent| own.contains(&parent));
+            .is_some_and(|parent| addons.contains(&parent));
         if is_own {
             names.push(module.name().to_owned());
         }
     }
     inner.remove_others()?;
-    Ok((names, unreadable(&snapshot, &own), unavailable(&snapshot)))
+    Ok((names, unreadable(snapshot, addons), unavailable(snapshot)))
 }
 
 fn unavailable(snapshot: &Snapshot) -> HashMap<String, String> {

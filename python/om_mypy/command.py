@@ -13,21 +13,18 @@ from __future__ import annotations
 import json
 import os
 import re
-import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from mmap import mmap
 from pathlib import Path
 
 from om_mypy import __version__
-from om_mypy._native import lay_out
+from om_mypy._native import Core
 from om_mypy.config import VARIABLE, ConfigError, find
 
 # A section of mypy in one of its files: `[mypy]`, `[mypy-odoo.*]`, `[[tool.mypy.overrides]]`.
 SECTION = re.compile(r"^\[+(tool\.)?mypy[\].-]", re.MULTILINE)
-# `python -m mypy` would import `token.py` of the current directory in place of Python's own.
-START = (
-    "import sys; sys.path = [path for path in sys.path if path]; "
-    "from mypy.__main__ import console_entry; console_entry()"
-)
 HELP = """usage: om-mypy [module ...] [-- option of mypy ...]
 
 Checks modules of Odoo with mypy: the named ones, or all in the directories that `addons` in
@@ -42,14 +39,6 @@ OWN_CONFIG = (
 def main() -> int:
     """Runs mypy; `om-mypy sale -- --strict` checks one module with an option of mypy."""
     arguments = sys.argv[1:]
-    try:
-        return _run(arguments)
-    except BrokenPipeError:  # `om-mypy | head`
-        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
-        return 1
-
-
-def _run(arguments: list[str]) -> int:
     at = arguments.index("--") if "--" in arguments else len(arguments)
     asked, options = [name.rstrip("/") for name in arguments[:at]], arguments[at + 1 :]
     if "-h" in asked or "--help" in asked:
@@ -61,16 +50,48 @@ def _run(arguments: list[str]) -> int:
     if strange := [name for name in asked if name.startswith("-")]:
         print(f"om-mypy: options of mypy go after `--`: om-mypy -- {strange[0]}", file=sys.stderr)
         return 2
+    root = (CACHE / "om_mypy").absolute()
+    is_broken = mmap(-1, 1)  # Both processes see it.
+    reader, writer = os.pipe()
+    if not (child := os.fork()):
+        os.close(reader)
+        os.dup2(writer, sys.stdout.fileno())
+        os.close(writer)
+        return _check(root, asked, options, is_broken)
+    os.close(writer)
     try:
-        config = find()
-        root = (CACHE / "om_mypy").absolute()
+        with os.fdopen(reader, encoding="utf-8") as output:
+            for line in output:
+                print(_real(line, root), end="", flush=True)
+    except BrokenPipeError:  # `om-mypy | head`
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return 1
+    _, status = os.waitpid(child, 0)
+    return os.waitstatus_to_exitcode(status) or is_broken[0]
+
+
+def _check(root: Path, asked: list[str], options: list[str], is_broken: mmap) -> int:
+    """Makes the directory and becomes mypy."""
+    try:
+        config = replace(find(), asked=tuple(asked))
         settings = _config(root, Path(config.directory))
-        own, broken, unavailable = lay_out(root, config.odoo, list(config.addons))
+        # The structure is read while Python imports mypy, and fingerprints are found while mypy
+        # looks for files.
+        pool = ThreadPoolExecutor(1)
+        reading = pool.submit(Core, config.odoo, list(config.addons), asked)
+        from mypy.__main__ import console_entry  # noqa: PLC0415
+
+        from om_mypy import plugin  # noqa: PLC0415
+
+        core = plugin.ready = reading.result()
+        pool.submit(core.prepare)
+        own, broken, unavailable = core.lay_out(root)
     except (ConfigError, ValueError, OSError) as error:
         print(f"om-mypy: {error}", file=sys.stderr)
         return 2
     for message in broken:
         print(_shown(message))
+        is_broken[0] = 1
     every = {path.name for path in (root / "odoo" / "addons").iterdir()}
     if unknown := [name for name in asked if name not in every]:
         print(f"om-mypy: no module {unknown[0]!r}", file=sys.stderr)
@@ -81,19 +102,12 @@ def _run(arguments: list[str]) -> int:
     for name in asked or own:
         if reason := unavailable.get(name):
             print(f"om-mypy: {name} is checked only in part: {reason}", file=sys.stderr)
-    command = [sys.executable, "-c", START, *OPTIONS, *settings, *options]
-    for name in asked or own:
-        command += ["-p", f"odoo.addons.{name}"]
-    environment = {
-        **os.environ,
-        "MYPYPATH": os.pathsep.join(filter(None, [str(root), os.environ.get("MYPYPATH")])),
-        VARIABLE: config.dump(asked),
-    }
-    with subprocess.Popen(command, env=environment, stdout=subprocess.PIPE, text=True) as mypy:
-        assert mypy.stdout
-        for line in mypy.stdout:
-            print(_real(line, root), end="", flush=True)
-    return mypy.returncode or int(bool(broken))
+    packages = [part for name in asked or own for part in ("-p", f"odoo.addons.{name}")]
+    os.environ["MYPYPATH"] = os.pathsep.join(filter(None, [str(root), os.environ.get("MYPYPATH")]))
+    os.environ[VARIABLE] = config.dump()
+    sys.argv = ["mypy", *OPTIONS, *settings, *options, *packages]
+    console_entry()
+    return 0
 
 
 def _config(root: Path, project: Path) -> list[str]:
