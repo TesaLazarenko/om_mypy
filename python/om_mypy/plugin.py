@@ -39,6 +39,7 @@ OPEN = (
     "odoo.tools.safe_eval.wrap_module",
 )
 FIELDS = ("odoo.fields", "odoo.orm.fields")
+SELF = ("typing.Self", "typing_extensions.Self")
 
 
 class OdooPlugin(Plugin):
@@ -95,6 +96,8 @@ class OdooPlugin(Plugin):
 
     def get_type_analyze_hook(self, fullname: str) -> Callable[[AnalyzeTypeContext], Type] | None:
         module = fullname.rpartition(".")[0]
+        if fullname in SELF and not self.types.is_analyzing:
+            return partial(classes.self_annotation, self.types)
         if module.startswith(FIELDS) and not self.types.is_analyzing:
             return partial(classes.annotation, self.types)
         return None

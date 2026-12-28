@@ -31,6 +31,7 @@ class Item(models.Model):
         # ! Too many arguments for "sell" of "Item"  [call-arg]
         super().sell(price, 1)
         self.tag_ids.color = 1
+        self.env["shop.order"].create({"name": "x", "lines": 1})
         return self.tag_ids.colour()
 
 

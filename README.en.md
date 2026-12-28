@@ -41,7 +41,7 @@ sale_order.py:19: error: Odoo model "res.partner" has no attribute "emial"; did 
 | Code | What the message is about |
 |---|---|
 | `attr-defined` | the model has no such field or method |
-| `odoo-model` | the model does not exist, or Odoo does not load the file with its class |
+| `odoo-model` | the model does not exist, or Odoo does not load the file with its class or loads it too late |
 | `odoo-depends` | the model belongs to a module that is not among the dependencies |
 | `odoo-field` | a wrong name of a field in a text: `related`, `depends`, `constrains`, `onchange`, `_order`, `mapped`, `create`, `write`… |
 | `odoo-method` | a wrong name of a method in `compute`, `inverse`, `search`, `selection`, `group_expand` |
@@ -129,7 +129,8 @@ An empty field reads as `False` in Odoo, so an optional text field has the type 
   the command says so and checks it in part.
 - **Optional modules.** When a file asks whether a model or a field is there (`"sale.order" in self.env`,
   `hasattr(self, "x")`, `"x" in self._fields`, `"x" in record`), the plugin says nothing about this name in the whole
-  file. A look into values (`"x" in vals`, `vals.get("x")`) is not such a question.
+  file. A look into values (`"x" in vals`, `vals.get("x")`) is not such a question. You can ask about a module too:
+  `env["ir.module.module"]._get("sale").state == "installed"`; then the plugin says nothing about the fields of `sale`.
 
 All limits and how everything works: [docs/how-it-works.en.md](docs/how-it-works.en.md).
 

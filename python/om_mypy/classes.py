@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from operator import is_ as is_same
 
 from mypy.errorcodes import ATTR_DEFINED, ErrorCode
 from mypy.nodes import (
@@ -22,9 +23,7 @@ from mypy.nodes import (
     Context,
     Decorator,
     Expression,
-    ForStmt,
     FuncDef,
-    IfStmt,
     ListExpr,
     Lvalue,
     MemberExpr,
@@ -34,13 +33,10 @@ from mypy.nodes import (
     Statement,
     StrExpr,
     SymbolTableNode,
-    TryStmt,
     TupleExpr,
     TypeInfo,
     TypeVarExpr,
     Var,
-    WhileStmt,
-    WithStmt,
 )
 from mypy.plugin import AnalyzeTypeContext, ClassDefContext, SemanticAnalyzerPluginInterface
 from mypy.plugins.common import add_method_to_class
@@ -55,9 +51,11 @@ from mypy.types import (
     Type,
     TypeList,
     UnboundType,
+    UnionType,
 )
 
 from om_mypy.types import BASES, Types, add_fields, add_variable, any_type, merge
+from om_mypy.written import statements
 
 CODES = {
     name: ErrorCode(name, description, "Odoo")
@@ -77,6 +75,9 @@ CALLABLE = "_OmMypyCallable"
 ITERATOR = "_OmMypyIterator"
 SELF = "_OmMypySelf"
 
+# Where a class keeps the names of its methods that return `Self`.
+METADATA = "om_mypy"
+
 # Functions of Odoo that return a decorator and do not say so.
 RETURN_DECORATORS = frozenset({"ondelete", "route", "standalone", "tagged", "users"})
 
@@ -87,6 +88,7 @@ COMPUTED = ("_order", "_rec_names_search", "_table_query")
 def set_bases(types: Types, ctx: ClassDefContext) -> None:
     """Puts the classes that Odoo puts under this one into its MRO."""
     info = ctx.cls.info
+    _name_self(ctx.cls)
     answer = types.core.bases(info.fullname)
     if answer is None:
         return
@@ -99,6 +101,57 @@ def set_bases(types: Types, ctx: ClassDefContext) -> None:
     info.mro = merge(info, infos, info.mro[1:])
     info.fallback_to_any = any(one.fallback_to_any for one in info.mro)
     types.use(ctx.api.cur_mod_id, info.mro)
+
+
+def _name_self(cls: ClassDef) -> None:
+    """Writes the class in place of `Self`. mypy asks plugins nothing about the methods of a type
+    variable, so a method with `-> Self` would get no checks; `own_classes` turns the class back
+    into the records that the method is called on."""
+    methods = set()
+    for function in functions(cls):
+        kind = function.type
+        if isinstance(kind, CallableType):
+            named = kind.copy_modified(
+                arg_types=[_without_self(one, cls.info) for one in kind.arg_types],
+                ret_type=_without_self(kind.ret_type, cls.info),
+            )
+            if named.ret_type is not kind.ret_type:
+                methods.add(function.name)
+            function.type = function.unanalyzed_type = named
+    if methods:
+        cls.info.metadata[METADATA] = {"self": sorted(methods)}
+
+
+def _without_self(kind: Type, info: TypeInfo) -> Type:
+    """The same object when it has no `Self`."""
+    if isinstance(kind, UnboundType):
+        if kind.name.rpartition(".")[2] == "Self" and not kind.args:
+            return Instance(info, [])
+        items = [_without_self(one, info) for one in kind.args]
+        return kind if all(map(is_same, items, kind.args)) else kind.copy_modified(args=items)
+    if isinstance(kind, (TypeList, UnionType)):
+        items = [_without_self(one, info) for one in kind.items]
+        if all(map(is_same, items, kind.items)):
+            return kind
+        if isinstance(kind, TypeList):
+            return TypeList(items, kind.line, kind.column)
+        return UnionType(items, kind.line, kind.column, uses_pep604_syntax=True)
+    return kind
+
+
+def own_classes(info: TypeInfo, name: str, records: Type) -> dict[TypeInfo, Type]:
+    """The classes that stand for the records themselves in the result of a method."""
+    owners = [one for one in info.mro if name in one.metadata.get(METADATA, {}).get("self", ())]
+    return dict.fromkeys(owners, records)
+
+
+def self_annotation(types: Types, ctx: AnalyzeTypeContext) -> Type:
+    """`Self` inside of the methods of a model."""
+    assert isinstance(ctx.api, TypeAnalyser) and isinstance(ctx.api.api, SemanticAnalyzer)
+    info = ctx.api.api.type
+    if info and types.model_of(info.fullname) is not None:
+        return Instance(info, [])
+    return _analyzed(types, ctx)
 
 
 def _add_field_classes(types: Types, api: SemanticAnalyzerPluginInterface) -> None:
@@ -350,25 +403,7 @@ def _attributes(targets: list[Lvalue], owner: str) -> Iterator[MemberExpr]:
 
 def _assignments(block: Block | None) -> Iterator[AssignmentStmt]:
     """The assignments in a block, in their order."""
-    for statement in block.body if block else []:
-        if isinstance(statement, AssignmentStmt):
-            yield statement
-        elif isinstance(statement, IfStmt):
-            for part in (*statement.body, statement.else_body):
-                yield from _assignments(part)
-        elif isinstance(statement, (ForStmt, WhileStmt)):
-            yield from _assignments(statement.body)
-            yield from _assignments(statement.else_body)
-        elif isinstance(statement, WithStmt):
-            yield from _assignments(statement.body)
-        elif isinstance(statement, TryStmt):
-            for part in (
-                statement.body,
-                *statement.handlers,
-                statement.else_body,
-                statement.finally_body,
-            ):
-                yield from _assignments(part)
+    return (one for one in statements(block) if isinstance(one, AssignmentStmt))
 
 
 def add_attributes(types: Types, ctx: ClassDefContext) -> None:
@@ -443,7 +478,14 @@ def type_decorators(types: Types, api: SemanticAnalyzerPluginInterface) -> None:
     for name in (*plain, *makers):
         found = tree.names.get(name)
         function = found.node if found else None
-        if not isinstance(function, FuncDef) or function.type is not None:
+        if not isinstance(function, FuncDef):
+            continue
+        if isinstance(function.type, CallableType) and name == "depends":
+            # Odoo 18 writes `*args: str`, but takes a function too.
+            texts = [any_type() for _ in function.type.arg_types]
+            kind = function.type.copy_modified(arg_types=texts)
+            function.type = function.unanalyzed_type = kind
+        if function.type is not None:
             continue
         variable = _type_variable(api, tree)
         fallback = api.named_type("builtins.function")
@@ -538,6 +580,11 @@ def annotation(types: Types, ctx: AnalyzeTypeContext) -> Type:
     assert isinstance(ctx.api, TypeAnalyser) and isinstance(ctx.api.api, SemanticAnalyzer)
     if ctx.api.api.type is None and not ctx.api.api.is_func_scope():
         return any_type()
+    return _analyzed(types, ctx)
+
+
+def _analyzed(types: Types, ctx: AnalyzeTypeContext) -> Type:
+    """What mypy makes of the annotation by itself."""
     types.is_analyzing = True
     try:
         return ctx.api.analyze_type(ctx.type)

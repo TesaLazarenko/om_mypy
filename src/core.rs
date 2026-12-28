@@ -52,6 +52,7 @@ struct State {
     test_models: Option<Arc<HashSet<String>>>,
     /// Found when asked for.
     provided: Option<Arc<Provided>>,
+    fingerprints: HashMap<String, String>,
 }
 
 /// What models give to the abstract models that they take in.
@@ -89,6 +90,7 @@ impl State {
             field_classes: field_classes(&snapshot),
             test_models: None,
             provided: None,
+            fingerprints: HashMap::new(),
             snapshot,
             views: HashMap::new(),
             sources: HashMap::new(),
@@ -140,7 +142,33 @@ impl Core {
     /// Whether a model has the field or may have it.
     pub(crate) fn has_field(&self, model: &ModelRef<'_>, name: &str) -> bool {
         !matches!(model.field(name), Lookup::Absent)
+            || self.is_implied_link(model, name)
             || (model.kind() == ModelKind::Abstract && self.is_provided(model.name(), name))
+    }
+
+    /// Whether a file asks if the name is there, or the module that gives the name to the model.
+    fn is_expected(&self, path: &str, model: &str, name: &str) -> bool {
+        if self.is_asked(path, name) {
+            return true;
+        }
+        let whole = self.whole_view();
+        let Some(model) = whole.model(model).found() else {
+            return false;
+        };
+        model
+            .linearization()
+            .filter(|class| class.members().any(|member| member.name() == name))
+            .filter_map(|class| class.module())
+            .any(|module| self.is_asked(path, module.name()))
+    }
+
+    /// Whether the field is the link of `_inherits` that no class declares: Odoo 17 and 18 add it.
+    fn is_implied_link(&self, model: &ModelRef<'_>, name: &str) -> bool {
+        self.snapshot().version() < Version::V19
+            && model
+                .linearization()
+                .filter_map(|class| class.inherits())
+                .any(|parents| parents.iter().any(|(_, link)| *link == name))
     }
 
     /// Whether some model that takes in the abstract one gives the name.
@@ -185,6 +213,23 @@ impl Core {
         let test_models = self.test_models();
         let whole = self.whole_view();
         provided.vague.hash(hasher);
+        if let Some(view) = self.view(module.name()) {
+            for model in view.models() {
+                taken_out(&model).hash(hasher);
+            }
+        }
+        for file in python_files(Path::new(module.path()).to_owned()) {
+            let source = self.source(&file.to_string_lossy());
+            let mut asked: Vec<_> = source
+                .asked
+                .iter()
+                .filter(|name| !name.is_empty())
+                .collect();
+            asked.sort();
+            for view in asked.into_iter().filter_map(|name| self.view(name)) {
+                view.fingerprint().hash(hasher);
+            }
+        }
         for word in words(Path::new(module.path())) {
             let mixins = provided.names.get(&word);
             let model = whole.model(&word).found();
@@ -332,6 +377,29 @@ fn test_models(snapshot: &Snapshot) -> HashSet<String> {
     found
 }
 
+/// The keys that methods of the model take out of the values that they get, as in
+/// `values.pop("write_off_line_vals")`: such a key need not be a field.
+fn taken_out(model: &ModelRef<'_>) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    let methods = model
+        .linearization()
+        .flat_map(|class| class.members().collect::<Vec<_>>())
+        .filter(|member| matches!(member.name(), "create" | "write" | "copy" | "new"));
+    for extent in methods.filter_map(|method| method.extent()) {
+        if let Ok(text) = extent.text() {
+            let keys = text.split(".pop(").skip(1).filter_map(|rest| {
+                let quote = rest
+                    .chars()
+                    .next()
+                    .filter(|one| matches!(one, '"' | '\''))?;
+                rest.get(1..)?.split(quote).next()
+            });
+            found.extend(keys.map(str::to_owned));
+        }
+    }
+    found
+}
+
 /// Whether no visible module declares a model that some of them extend.
 fn only_extended(view: &View, name: &str) -> bool {
     view.model(name).found().is_some_and(|model| {
@@ -460,6 +528,9 @@ impl Core {
 
     /// Changes when mypy has to look at the files of the module again.
     fn fingerprint(&self, module: &str) -> String {
+        if let Some(known) = lock(&self.state).fingerprints.get(module) {
+            return known.clone();
+        }
         let mut hasher = DefaultHasher::new();
         env!("CARGO_PKG_VERSION").hash(&mut hasher);
         for other in self.snapshot().modules() {
@@ -472,7 +543,10 @@ impl Core {
         if self.is_checked(module) {
             self.hash_outside(module, &mut hasher);
         }
-        format!("{:016x}", hasher.finish())
+        let found = format!("{:016x}", hasher.finish());
+        let mut state = lock(&self.state);
+        state.fingerprints.insert(module.to_owned(), found.clone());
+        found
     }
 
     /// The model that a class builds or extends.
@@ -580,10 +654,10 @@ impl Core {
     fn attribute_error(&self, module: &str, model: &str, name: &str, path: &str) -> Option<String> {
         let view = self.view(module)?;
         let found = view.model(model).found()?;
-        if !matches!(found.member(name), Lookup::Absent) || self.is_asked(path, name) {
+        if !matches!(found.member(name), Lookup::Absent) || self.is_expected(path, model, name) {
             return None;
         }
-        if found.kind() == ModelKind::Abstract && self.is_provided(model, name) {
+        if self.has_field(&found, name) {
             return None;
         }
         let mut names: Vec<_> = found.fields().map(|field| field.name()).collect();
@@ -664,11 +738,14 @@ impl Core {
     /// Why a model surely has no such field, unless the file asks whether it has.
     fn field_error(&self, module: &str, model: &str, name: &str, path: &str) -> Option<String> {
         let view = self.view(module)?;
-        let model = view.model(model).found()?;
-        if self.has_field(&model, name) || self.is_asked(path, name) {
+        let found = view.model(model).found()?;
+        if self.has_field(&found, name)
+            || self.is_expected(path, model, name)
+            || taken_out(&found).contains(name)
+        {
             return None;
         }
-        Some(no_field(&model, name))
+        Some(no_field(&found, name))
     }
 
     /// Whether a file asks if something with this name is there.

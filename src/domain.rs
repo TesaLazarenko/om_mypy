@@ -3,7 +3,7 @@
 
 //! Terms of domains.
 
-use om_struct::{ModelRef, Value, Version, View};
+use om_struct::{FieldRef, ModelRef, Value, Version, View};
 
 use crate::core::Core;
 use crate::field::FieldType;
@@ -81,28 +81,38 @@ impl Place<'_> {
                 if let Some(keys) = &kind.keys {
                     found.extend(wrong_keys(path, keys, operator, value));
                 }
-                let is_off = |flag| matches!(field.argument(flag), None | Some(Value::Bool(false)));
-                let is_searchable = !is_off("store")
-                    || !is_off("company_dependent")
-                    || ["search", "related", "compute_sql"]
-                        .iter()
-                        .any(|name| field.argument(name).is_some())
-                    || field.delegation().is_some()
-                    || field.has_unpack();
-                if self.is_search && !is_searchable {
-                    found.push(not_searchable(path, model.name()));
+                if self.is_search {
+                    found.extend(self.not_searchable(model, path));
                 }
             }
         }
         found
     }
+
+    /// The first field on the way that the database does not know.
+    fn not_searchable(&self, model: ModelRef<'_>, path: &str) -> Option<String> {
+        let ends = path.match_indices('.').map(|(end, _)| end);
+        let parts = ends.chain([path.len()]).filter_map(|end| path.get(..end));
+        let part = parts.into_iter().find(|part| {
+            matches!(walk(self.core, self.view, model, part), Walk::Field(field) if !is_searchable(&field))
+        })?;
+        let model = model.name();
+        Some(format!(
+            "Field \"{part}\" of Odoo model \"{model}\" cannot be searched: it is not stored and \
+             has no search method"
+        ))
+    }
 }
 
-fn not_searchable(path: &str, model: &str) -> String {
-    format!(
-        "Field \"{path}\" of Odoo model \"{model}\" cannot be searched: it is not stored and has \
-         no search method"
-    )
+fn is_searchable(field: &FieldRef<'_>) -> bool {
+    let is_on = |flag| !matches!(field.argument(flag), None | Some(Value::Bool(false)));
+    is_on("store")
+        || is_on("company_dependent")
+        || ["search", "related", "compute_sql"]
+            .iter()
+            .any(|name| field.argument(name).is_some())
+        || field.delegation().is_some()
+        || field.has_unpack()
 }
 
 fn wrong_operator(version: Version, operator: &str) -> Option<String> {

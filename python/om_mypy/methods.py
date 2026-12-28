@@ -5,8 +5,8 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
-from operator import is_ as is_same
 
 from mypy.checker import TypeChecker
 from mypy.checkmember import analyze_member_access
@@ -18,6 +18,7 @@ from mypy.nodes import (
     Context,
     DictExpr,
     Expression,
+    IndexExpr,
     IntExpr,
     LambdaExpr,
     ListComprehension,
@@ -25,6 +26,7 @@ from mypy.nodes import (
     MemberExpr,
     NameExpr,
     RefExpr,
+    StarExpr,
     StrExpr,
     SuperExpr,
     TupleExpr,
@@ -54,7 +56,7 @@ from mypy.types import (
 )
 
 from om_mypy._native import FieldType
-from om_mypy.classes import CODES
+from om_mypy.classes import CODES, own_classes
 from om_mypy.types import BASES, Types, any_type, flatten
 
 VALUES = frozenset({"copy", "copy_data", "create", "new", "update", "write"})
@@ -70,6 +72,20 @@ DOMAINS = frozenset(
         "search_read",
     }
 )
+X2MANY = ("one2many", "many2many")
+# Methods that group records, and their parameters with columns.
+GROUPS = frozenset(
+    {
+        "_read_group",
+        "_read_grouping_sets",
+        "formatted_read_group",
+        "formatted_read_grouping_sets",
+        "read_group",
+    }
+)
+COLUMNS = ("groupby", "grouping_sets", "aggregates", "fields")
+# A column of the old `read_group`: `amount`, `amount:sum`, `total:sum(amount)`.
+OLD_COLUMN = re.compile(r"(\w+)(?::\w+(?:\((\w+)\))?)?")
 LAMBDAS = frozenset({"filtered", "grouped", "mapped", "sorted"})
 SIGNATURES = LAMBDAS | DOMAINS | {"create", "browse"}
 # Where calls take a list of fields.
@@ -85,16 +101,16 @@ class Place:
         self.api = api
         self.file = api.tree.fullname
         self.module = types.viewer(self.file)
+        self.written = types.written(api.tree)
 
     def fail(self, code: str, message: str, place: Context) -> None:
-        """Reports once: for `x in y` mypy reads `x` again and takes any message, although it has
-        shown it already, for a sign that `in` does not work."""
-        watchers = [*self.api.errors.get_watchers()][::-1]
+        """Reports once: for `x in y` mypy reads `x` again with more watchers of errors, and takes
+        any message for a sign that `in` does not work, although it has shown it already."""
+        depth = len([*self.api.errors.get_watchers()])
         key = (self.file, place.line, place.column, message)
-        before = self.types.reported.setdefault(key, watchers)
-        if len(before) < len(watchers) and all(map(is_same, before, watchers)):
+        if self.types.reported.setdefault(key, depth) < depth:
             return
-        self.types.reported[key] = watchers
+        self.types.reported[key] = depth
         self.api.fail(message, place, code=CODES[code])
 
     def kind(self, expression: Expression) -> ProperType | None:
@@ -231,14 +247,17 @@ def attribute(types: Types, owner: str, name: str, ctx: AttributeContext) -> Typ
     symbol = receiver.type.get(name)
     if model is None:
         return default
+    if name == "display_name" and types.core.field(place.module, model, name) is None:
+        return types.named("str")  # Odoo 17 and 18 add it to all models but abstract ones.
     if symbol is None:
         return _missing(place, model, name, ctx)
+    own = own_classes(receiver.type, name, place.receiver(receiver))
     if name == "_name":
         return types.named("str")
     node = symbol.node
     is_open = isinstance(node, Var) and isinstance(get_proper_type(node.type), AnyType)
     if not is_open and owner not in BASES:
-        return place.receiver(default)
+        return types.lift(place.file, default, own)
     module = place.module or types.viewer(receiver.type.module_name)
     field = types.core.field(module, model, name)
     if field is None:
@@ -255,6 +274,11 @@ def attribute(types: Types, owner: str, name: str, ctx: AttributeContext) -> Typ
 def _assignable(place: Place, field: FieldType, name: str, at: Context) -> Type:
     """What an assignment to a field takes; Odoo converts texts such as `"5"` to numbers."""
     accepted = place.types.accepted(place.file, field)
+    value = place.written.value(at) if isinstance(at, Expression) else None
+    if value and field.kind in X2MANY and field.comodel and place.module:
+        with place.api.msg.filter_errors():
+            place.api.expr_checker.accept(value)  # mypy reads the target before the value.
+        _check_commands(place, field.comodel, value, value.line)
     is_number = field.value in ("int", "float") and at.column >= 0
     if is_number and place.types.core.is_set_to_number(place.api.path, (at.line, at.column, name)):
         return UnionType.make_union([accepted, place.types.named("str")])
@@ -365,7 +389,8 @@ def result(types: Types, name: str, ctx: MethodContext) -> Type:
     known = types.core.result_of(name)
     is_flag = known == "true" and get_proper_type(default) == types.named("bool")
     if not known or not (is_flag or _is_loose(types, default)):
-        return types.lift(place.file, default)
+        own = own_classes(receiver.type, name, receiver) if isinstance(receiver, Instance) else {}
+        return types.lift(place.file, default, own)
     if known == "records":
         return receiver
     if known == "item":
@@ -432,7 +457,7 @@ def _mapped(place: Place, model: str, name: str, receiver: ProperType, ctx: Meth
 def _groups(place: Place, model: str, receiver: ProperType, ctx: MethodContext) -> Type:
     types = place.types
     default = types.lift(place.file, ctx.default_return_type)
-    columns: list[tuple[str, Expression]] = []
+    columns: list[str] = []
     for name in ("groupby", "aggregates"):
         for expression in _passed(ctx, name):
             if not isinstance(expression, (ListExpr, TupleExpr)):
@@ -440,12 +465,10 @@ def _groups(place: Place, model: str, receiver: ProperType, ctx: MethodContext) 
             texts = place.texts(expression)
             if len(texts) != len(expression.items):
                 return default
-            columns.extend(texts)
+            columns.extend(text for text, _ in texts)
     items: list[Type] = []
-    answer = types.core.group(place.module, model, [text for text, _ in columns])
-    for (kind, field, error), (_, expression) in zip(answer, columns, strict=True):
-        if error and place.module:
-            place.fail("odoo-field", error, expression)
+    answer = types.core.group(place.module, model, columns)
+    for kind, field, _ in answer:
         if kind == "self":
             items.append(receiver)
         elif kind in ("value", "records"):
@@ -469,9 +492,34 @@ def _check_call(place: Place, model: str, name: str, ctx: MethodContext) -> None
     """Checks the names of fields that a call passes as texts."""
     first = ctx.args[0] if ctx.args else []
     for expression in first if name in VALUES else []:
-        check_values(place, model, expression)
-    for expression in first if name in DOMAINS else []:
+        check_values(place, model, expression, expression.line)
+    if name in ("__getitem__", "__setitem__"):
+        _check_item(place, model, ctx)
+    if name in GROUPS:
+        _check_columns(place, model, ctx)
+    for expression in first if name in DOMAINS or name in GROUPS else []:
         _check_domain(place, model, name, expression)
+    _check_paths(place, model, name, ctx)
+
+
+def _check_item(place: Place, model: str, ctx: MethodContext) -> None:
+    """Checks `record["name"]` and `record["name"] = value`."""
+    key = ctx.args[0][0]
+    base = place.kind(ctx.context.base) if isinstance(ctx.context, IndexExpr) else None
+    # `values["lines"]["name"]`: of the types that the dict holds, only one is of records.
+    if not isinstance(key, StrExpr) or isinstance(base, UnionType):
+        return
+    if len(ctx.args) > 1:
+        _check_value(place, model, key, ctx.args[1][0])
+        return
+    error = place.types.core.field_error(place.module, model, key.value, place.api.path)
+    if error:
+        place.fail("odoo-field", error, key)
+
+
+def _check_paths(place: Place, model: str, name: str, ctx: MethodContext) -> None:
+    """Checks orders and lists of fields."""
+    first = ctx.args[0] if ctx.args else []
     orders: list[Expression] = []
     paths: list[Expression] = []
     if name == "sorted":
@@ -504,18 +552,61 @@ def _check_path(place: Place, model: str, path: str, expression: Context) -> Non
         place.fail("odoo-field", error, expression)
 
 
+def _check_columns(place: Place, model: str, ctx: MethodContext) -> None:
+    """Checks the fields that groups and aggregates name."""
+    for name in COLUMNS:
+        waiting = [*_passed(ctx, name)]
+        while waiting:
+            expression = waiting.pop()
+            if isinstance(expression, (ListExpr, TupleExpr)):
+                waiting += expression.items
+            if not isinstance(expression, StrExpr):
+                continue
+            column = expression.value
+            if name == "fields":
+                match = OLD_COLUMN.fullmatch(column)
+                column = (match[2] or match[1]) if match else "id"
+            [(_, _, error)] = place.types.core.group(place.module, model, [column])
+            if error and not place.types.core.is_asked(place.api.path, column):
+                place.fail("odoo-field", error, expression)
+
+
 def _check_domain(place: Place, model: str, method: str, expression: Expression) -> None:
-    if not isinstance(expression, ListExpr):
-        return
-    for item in expression.items:
-        if not isinstance(item, (TupleExpr, ListExpr)):
-            continue
-        path = item.items[0] if item.items else None
-        core = place.types.core
+    core = place.types.core
+    for path, term, item in _terms(place, expression, expression.line):
         if isinstance(path, StrExpr) and core.is_asked(place.api.path, path.value):
             continue
-        for message in core.check_domain(place.module, model, method, [_plain(item)]):
+        for message in core.check_domain(place.module, model, method, [term]):
             place.fail("odoo-domain", message, item)
+
+
+def _terms(
+    place: Place, domain: Expression, line: int
+) -> Iterator[tuple[Expression | None, object, Expression]]:
+    """The first items of the terms, their values and themselves."""
+    for part, seen in place.written.parts(domain, line):
+        items = part.items if isinstance(part, (ListExpr, TupleExpr)) else []
+        if isinstance(part, ListComprehension):
+            items = [part.generator.left_expr]
+        for item in items:
+            if isinstance(item, StarExpr):
+                yield from _terms(place, item.expr, seen)
+            elif isinstance(item, (TupleExpr, ListExpr)):
+                yield (item.items[0] if item.items else None), _plain(item), item
+        if isinstance(part, UnaryExpr):
+            yield from _terms(place, part.expr, seen)
+        if not isinstance(part, CallExpr) or not isinstance(part.callee, RefExpr):
+            continue
+        name = part.callee.fullname.rpartition(".")[2]
+        if isinstance(part.callee, MemberExpr):
+            name = part.callee.name
+        if name == "Domain" and len(part.args) == 3:
+            yield part.args[0], tuple(map(_plain, part.args)), part
+        elif name == "Domain" and len(part.args) == 1:
+            yield from _terms(place, part.args[0], seen)
+        elif name in ("AND", "OR") and part.args and isinstance(part.args[0], ListExpr):
+            for one in part.args[0].items:
+                yield from _terms(place, one, seen)
 
 
 def _plain(expression: Expression) -> object:
@@ -533,17 +624,22 @@ def _plain(expression: Expression) -> object:
     return ...
 
 
-def check_values(place: Place, model: str, expression: Expression) -> None:
-    """Checks the names and the values in `{"name": value}` and in lists of such dicts."""
-    if isinstance(expression, ListExpr):
-        for item in expression.items:
-            check_values(place, model, item)
-    elif isinstance(expression, ListComprehension):
-        check_values(place, model, expression.generator.left_expr)
-    elif isinstance(expression, DictExpr):
-        for key, value in expression.items:
-            if isinstance(key, StrExpr):
-                _check_value(place, model, key, value)
+def check_values(place: Place, model: str, expression: Expression, line: int) -> None:
+    """Checks the names and the values in `{"name": value}` and in lists of such dicts, as they
+    are at a line."""
+    for key, value in place.written.items(expression, line):
+        if isinstance(key, StrExpr):
+            _check_value(place, model, key, value)
+    for part, seen in place.written.parts(expression, line):
+        if isinstance(part, ListExpr):
+            for item in part.items:
+                check_values(place, model, item, seen)
+        elif isinstance(part, ListComprehension):
+            check_values(place, model, part.generator.left_expr, seen)
+        elif isinstance(part, DictExpr):
+            for name, item in part.items:
+                if isinstance(name, StrExpr):
+                    _check_value(place, model, name, item)
 
 
 def _check_value(place: Place, model: str, key: StrExpr, value: Expression) -> None:
@@ -558,9 +654,8 @@ def _check_value(place: Place, model: str, key: StrExpr, value: Expression) -> N
         error = types.core.key_error(place.module, model, key.value, value.value)
         if error:
             place.fail("odoo-value", error, value)
-    if field.kind in ("one2many", "many2many") and field.comodel:
-        for values in _commands(value):
-            check_values(place, field.comodel, values)
+    if field.kind in X2MANY and field.comodel:
+        _check_commands(place, field.comodel, value, value.line)
     kind = place.kind(value)
     if isinstance(value, StrExpr) and field.value in ("int", "float") and _is_number(value.value):
         return  # Odoo converts the text.
@@ -584,12 +679,19 @@ def _refuse(
     place.fail("odoo-value", message, value)
 
 
-def _commands(value: Expression) -> Iterator[Expression]:
-    """The values inside of `(0, 0, {…})` and `Command.create({…})`."""
-    for item in value.items if isinstance(value, (ListExpr, TupleExpr)) else []:
-        if isinstance(item, TupleExpr) and len(item.items) == 3:
-            yield item.items[2]
-        elif isinstance(item, CallExpr) and isinstance(item.callee, MemberExpr):
-            owner = item.callee.expr
-            if isinstance(owner, RefExpr) and owner.fullname.endswith(".Command"):
-                yield from item.args[-1:]
+def _check_commands(place: Place, model: str, value: Expression, line: int) -> None:
+    """Checks the values inside of `(0, 0, {…})` and `Command.create({…})`."""
+    for part, seen in place.written.parts(value, line):
+        items = part.items if isinstance(part, (ListExpr, TupleExpr)) else []
+        if isinstance(part, ListComprehension):
+            items = [part.generator.left_expr]
+        for item in items:
+            if isinstance(item, StarExpr):
+                _check_commands(place, model, item.expr, seen)
+            elif isinstance(item, TupleExpr) and len(item.items) == 3:
+                check_values(place, model, item.items[2], seen)
+            elif isinstance(item, CallExpr) and isinstance(item.callee, MemberExpr):
+                owner = item.callee.expr
+                if isinstance(owner, RefExpr) and owner.fullname.endswith(".Command"):
+                    for argument in item.args[-1:]:
+                        check_values(place, model, argument, seen)

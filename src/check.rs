@@ -63,6 +63,35 @@ impl Check<'_> {
         let class = self.class;
         let inherit = class.inherit().unwrap_or_default();
         let delegated = class.inherits().unwrap_or_default();
+        let order = self.model.linearization_after(&class);
+        let is_loaded = |parent: &str| {
+            order.as_ref().is_none_or(|order| {
+                let mut classes = order.classes.iter().map(om_struct::Definition::get);
+                classes.any(|one| {
+                    one.qualified_name() != class.qualified_name()
+                        && model_name(&one) == Some(parent)
+                })
+            })
+        };
+        for name in &inherit {
+            let is_declared = self
+                .view
+                .model(name)
+                .found()
+                .is_some_and(|model| model.declared_by().next().is_some());
+            if is_declared && !is_loaded(name) {
+                let location = class.location();
+                self.found.push(Finding {
+                    line: location.line(),
+                    column: location.column(),
+                    code: "odoo-model",
+                    message: format!(
+                        "Odoo model \"{name}\" is not loaded yet: the class that creates it must be \
+                         imported earlier"
+                    ),
+                });
+            }
+        }
         let parents = inherit.iter().copied();
         for name in parents.chain(delegated.iter().map(|(model, _)| *model)) {
             let is_declared = match self.view.model(name) {

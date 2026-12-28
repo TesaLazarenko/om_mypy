@@ -32,7 +32,7 @@ class Project:
 
     def start(self, *arguments: str) -> subprocess.Popen[str]:
         """Starts the command in the directory."""
-        command = [sys.executable, "-m", "om_mypy.command", *arguments]
+        command = [str(Path(sys.executable).with_name("om-mypy")), *arguments]
         pipe = subprocess.PIPE
         return subprocess.Popen(command, cwd=self.root, stdout=pipe, stderr=pipe, text=True)
 

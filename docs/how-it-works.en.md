@@ -41,7 +41,15 @@ records of its own for every module.
 setting have different types: a `Date` field reads as `date | Literal[False]` and also takes a text.
 
 **Records in annotations.** The class that creates a model stands for its records in every module: the records that your
-module sees suit it, and a variable with such an annotation has the fields from other modules too.
+module sees suit it, and a variable with such an annotation has the fields from other modules too. The plugin reads `Self`
+in the methods of a model as the class itself: mypy asks plugins nothing about the methods of a type variable. Whoever
+calls such a method still gets their own records.
+
+**Domains and values.** Names are checked in dicts, lists and domains written in a call or an assignment, also in
+`Command.create({…})`, `[… for … in …]` and in the parts of a sum. When a call gets a local variable, the plugin takes
+what was written into it before: the value of the only assignment, what `+=` and `values["name"] = …` add.
+
+**Extra keys.** A key that `create`, `write`, `copy` or `new` of the model takes out with `pop("…")` need not be a field.
 
 **What is missing.** mypy asks about a name that the classes lack through `__getattr__`. The plugin reports a mistake only
 when `om_struct` is sure that there is no such name. The models that inherit an abstract model may have the name: then
@@ -73,6 +81,9 @@ all functions and decorators (`http.route`, `ormcache`, `users`) as annotated wi
 | types of values in `read` and `search_read` | a row is `dict[str, Any]`, because names of fields are often computed |
 | attributes made with `setattr` | the name is known only at run time |
 | values that change their type: `total = False`, then `total = 5` | mypy decides that; an annotation helps |
+| names in a variable that is assigned several times or from which something is removed | only running code shows what it holds in the call |
+| names added with `append` and `update` | the same |
+| `ormcache` from `odoo.tools` of Odoo 20 in strict mode | the name is deprecated there; take it from `odoo.api` |
 | `super().x()` after `hasattr(super(), "x")` | mypy does not connect such a check with the call |
 | the global `env` in scripts for `odoo shell` | the file does not define it; `# type: ignore` helps |
 | a check on modules of Enterprise | their code is closed; the rules are the same, but the plugin has not been run on it |
@@ -82,7 +93,7 @@ all functions and decorators (`http.route`, `ormcache`, `users`) as annotated wi
 - `tests/modules`: modules in which a comment above a line tells which type or message must be there. All four versions of
   Odoo check them.
 - `tests/strict`: a module with annotations passes `--strict` without messages, and mistakes put into it are found.
-- `tests/test_command.py`: after twelve different changes the answer from the cache is the same as without it; the same
+- `tests/test_command.py`: after different changes the answer from the cache is the same as without it; the same
   for `dmypy`; settings, paths, runs at the same time.
 - The standard modules of Odoo 17–20 and the repositories of OCA for 19.0 are checked in full: the plugin does not crash,
   and new groups of messages were looked at by hand.

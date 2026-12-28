@@ -7,8 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable
 
-from mypy.errors import ErrorWatcher
-from mypy.nodes import MDEF, SymbolTable, SymbolTableNode, TypeInfo, Var
+from mypy.nodes import MDEF, MypyFile, SymbolTable, SymbolTableNode, TypeInfo, Var
 from mypy.options import Options
 from mypy.subtypes import is_subtype
 from mypy.types import (
@@ -27,6 +26,7 @@ from mypy.types import (
 )
 
 from om_mypy._native import Core, FieldType, Records
+from om_mypy.written import Written
 
 BASES = frozenset({"odoo.models.BaseModel", "odoo.orm.models.BaseModel"})
 ENVIRONMENTS = frozenset({"odoo.api.Environment", "odoo.orm.environments.Environment"})
@@ -77,7 +77,8 @@ class Types:
         )
         self.is_analyzing = False
         self.used: dict[str, set[str]] = {}
-        self.reported: dict[tuple[str, int, int, str], list[ErrorWatcher]] = {}
+        self.reported: dict[tuple[str, int, int, str], int] = {}
+        self._written: tuple[MypyFile, Written] | None = None
         self._lookup = lookup
         self._models: dict[str, str | None] = {}
         self._records: dict[tuple[str, str], TypeInfo] = {}
@@ -85,6 +86,7 @@ class Types:
     def forget(self) -> None:
         """Drops what older sources told."""
         self.reported.clear()
+        self._written = None
         self._models.clear()
         self._records.clear()
 
@@ -93,6 +95,12 @@ class Types:
         if name not in self._models:
             self._models[name] = self.core.model_of(name)
         return self._models[name]
+
+    def written(self, tree: MypyFile) -> Written:
+        """What a file writes; mypy checks one file at a time."""
+        if self._written is None or self._written[0] is not tree:
+            self._written = (tree, Written(tree))
+        return self._written[1]
 
     def viewer(self, file: str) -> str:
         """The module of Odoo whose view a file has; empty for a file outside of modules."""
@@ -172,23 +180,26 @@ class Types:
         add_fields(whole, answer.extra)
         return whole
 
-    def lift(self, file: str, kind: Type) -> Type:
-        """Replaces classes of models by the records that the file sees."""
+    def lift(self, file: str, kind: Type, own: dict[TypeInfo, Type] | None = None) -> Type:
+        """Replaces classes of models by the records that the file sees; `own` tells what some
+        classes stand for."""
         if isinstance(kind, TypeAliasType) and kind.is_recursive:
             return kind
         proper = get_proper_type(kind)
         if isinstance(proper, Instance):
+            if own and proper.type in own:
+                return own[proper.type]
             model = self.model_of(proper.type.fullname)
             if model is not None:
                 return self.records(file, model) or proper
             if proper.args:
-                return proper.copy_modified(args=[self.lift(file, one) for one in proper.args])
+                return proper.copy_modified(args=[self.lift(file, one, own) for one in proper.args])
         elif isinstance(proper, UnionType):
-            return UnionType.make_union([self.lift(file, one) for one in proper.items])
+            return UnionType.make_union([self.lift(file, one, own) for one in proper.items])
         elif isinstance(proper, TupleType):
-            return proper.copy_modified(items=[self.lift(file, one) for one in proper.items])
+            return proper.copy_modified(items=[self.lift(file, one, own) for one in proper.items])
         elif isinstance(proper, TypeType):
-            return TypeType.make_normalized(self.lift(file, proper.item))
+            return TypeType.make_normalized(self.lift(file, proper.item, own))
         return kind
 
     def value(self, file: str, field: FieldType) -> Type:

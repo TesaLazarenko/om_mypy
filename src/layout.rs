@@ -39,10 +39,11 @@ pub(crate) fn lay_out(root: PathBuf, odoo: PathBuf, addons: Vec<PathBuf>) -> PyR
         let message = format!("{} was not made by om_mypy", root.display());
         return Err(PyValueError::new_err(message));
     }
+    // The mark comes first: another command that sees the package looks for it.
+    fs::create_dir_all(&root)?;
+    Directory::new(&root).write(MARK, "")?;
     let modules = package.join("addons");
     fs::create_dir_all(&modules)?;
-    let mark = Directory::new(&root);
-    mark.write(MARK, "")?;
 
     let mut top = Directory::new(&package);
     top.names.insert("addons".into());

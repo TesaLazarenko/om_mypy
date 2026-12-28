@@ -79,6 +79,16 @@ def rename_outside(project: Project) -> None:
     project.edit("shop_far/models/far.py", '_name = "shop.far"', '_name = "shop.fra"')
 
 
+def change_taken_out(project: Project) -> None:
+    """The method takes a key that is no field out of the values that others give it."""
+    project.edit("shop/models/written.py", 'vals.pop("lines"', 'vals.pop("rows"')
+
+
+def change_asked(project: Project) -> None:
+    """A file asks whether the module of the field is there."""
+    project.edit("shop_ext/models/item.py", "extra = fields.Integer()", "extra2 = fields.Integer()")
+
+
 def remove_module(project: Project) -> None:
     (project.root / "shop_far").rename(project.root.parent / "elsewhere")
 
@@ -96,6 +106,8 @@ CHANGES = [
     remove_import,
     add_file,
     rename_outside,
+    change_taken_out,
+    change_asked,
     remove_module,
 ]
 
@@ -196,6 +208,27 @@ def test_output_for_programs_has_real_paths(project: Project) -> None:
     files = {json.loads(line)["file"] for line in lines if line.startswith("{")}
     assert ITEM.replace("item", "values") in files
     assert all(file.startswith("shop/") for file in files)
+
+
+def test_names_of_python_modules_do_no_harm(project: Project) -> None:
+    models = project.root / "shop_far/models"
+    (models / "token.py").write_text("import odoo.absent\n", encoding="utf-8")
+    process = Project(models, project.odoo).start("shop_far/")
+    output, notes = process.communicate()
+    assert "in 5 source files" in output, notes
+
+
+def test_arguments(project: Project) -> None:
+    assert "usage: om-mypy" in project.start("--help").communicate()[0]
+    assert project.start("--version").communicate()[0].startswith("om-mypy ")
+    assert "om-mypy -- --strict" in project.start("--strict").communicate()[1]
+
+
+def test_a_closed_pipe_ends_the_command(project: Project) -> None:
+    process = project.start()
+    assert process.stdout and process.stderr
+    process.stdout.close()
+    assert process.stderr.read() == ""
 
 
 def test_a_broken_manifest_is_reported(project: Project) -> None:

@@ -17,11 +17,21 @@ import subprocess
 import sys
 from pathlib import Path
 
+from om_mypy import __version__
 from om_mypy._native import lay_out
 from om_mypy.config import VARIABLE, ConfigError, find
 
 # A section of mypy in one of its files: `[mypy]`, `[mypy-odoo.*]`, `[[tool.mypy.overrides]]`.
 SECTION = re.compile(r"^\[+(tool\.)?mypy[\].-]", re.MULTILINE)
+# `python -m mypy` would import `token.py` of the current directory in place of Python's own.
+START = (
+    "import sys; sys.path = [path for path in sys.path if path]; "
+    "from mypy.__main__ import console_entry; console_entry()"
+)
+HELP = """usage: om-mypy [module ...] [-- option of mypy ...]
+
+Checks modules of Odoo with mypy: the named ones, or all in the directories that `addons` in
+[tool.om_mypy] of pyproject.toml lists."""
 CACHE = Path(".mypy_cache")
 OPTIONS = ("--namespace-packages", "--explicit-package-bases", "--follow-imports=silent")
 OWN_CONFIG = (
@@ -32,8 +42,25 @@ OWN_CONFIG = (
 def main() -> int:
     """Runs mypy; `om-mypy sale -- --strict` checks one module with an option of mypy."""
     arguments = sys.argv[1:]
+    try:
+        return _run(arguments)
+    except BrokenPipeError:  # `om-mypy | head`
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return 1
+
+
+def _run(arguments: list[str]) -> int:
     at = arguments.index("--") if "--" in arguments else len(arguments)
-    asked, options = arguments[:at], arguments[at + 1 :]
+    asked, options = [name.rstrip("/") for name in arguments[:at]], arguments[at + 1 :]
+    if "-h" in asked or "--help" in asked:
+        print(HELP)
+        return 0
+    if "--version" in asked:
+        print(f"om-mypy {__version__}")
+        return 0
+    if strange := [name for name in asked if name.startswith("-")]:
+        print(f"om-mypy: options of mypy go after `--`: om-mypy -- {strange[0]}", file=sys.stderr)
+        return 2
     try:
         config = find()
         root = (CACHE / "om_mypy").absolute()
@@ -54,7 +81,7 @@ def main() -> int:
     for name in asked or own:
         if reason := unavailable.get(name):
             print(f"om-mypy: {name} is checked only in part: {reason}", file=sys.stderr)
-    command = [sys.executable, "-m", "mypy", *OPTIONS, *settings, *options]
+    command = [sys.executable, "-c", START, *OPTIONS, *settings, *options]
     for name in asked or own:
         command += ["-p", f"odoo.addons.{name}"]
     environment = {
@@ -84,7 +111,11 @@ def _config(root: Path, project: Path) -> list[str]:
             break
     root.mkdir(parents=True, exist_ok=True)
     own = root / "mypy.ini"
-    own.write_text(OWN_CONFIG, encoding="utf-8")
+    if not own.is_file() or own.read_text(encoding="utf-8") != OWN_CONFIG:
+        # In one step: another command may read the file at the same time.
+        new = root / f".new-{os.getpid()}.ini"
+        new.write_text(OWN_CONFIG, encoding="utf-8")
+        new.replace(own)
     return ["--config-file", str(own)]
 
 

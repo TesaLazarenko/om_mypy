@@ -41,7 +41,7 @@ sale_order.py:19: error: Odoo model "res.partner" has no attribute "emial"; did 
 | Код | Про що повідомлення |
 |---|---|
 | `attr-defined` | у моделі немає такого поля чи методу |
-| `odoo-model` | моделі не існує або Odoo не завантажує файл із її класом |
+| `odoo-model` | моделі не існує або Odoo не завантажує файл із її класом чи завантажує його запізно |
 | `odoo-depends` | модель належить модулю, якого немає серед залежностей |
 | `odoo-field` | хибна назва поля в рядку: `related`, `depends`, `constrains`, `onchange`, `_order`, `mapped`, `create`, `write`… |
 | `odoo-method` | хибна назва методу в `compute`, `inverse`, `search`, `selection`, `group_expand` |
@@ -127,7 +127,8 @@ def _prepare_note(self, partner: ResPartner) -> dict[str, Any]: ...
   команда каже про це й перевіряє його частково.
 - **Необов'язкові модулі.** Якщо файл перевіряє, чи є модель або поле (`"sale.order" in self.env`,
   `hasattr(self, "x")`, `"x" in self._fields`, `"x" in record`), плагін мовчить про цю назву в усьому файлі. Пошук у
-  значеннях (`"x" in vals`, `vals.get("x")`) такою перевіркою не є.
+  значеннях (`"x" in vals`, `vals.get("x")`) такою перевіркою не є. Так само можна запитати про модуль:
+  `env["ir.module.module"]._get("sale").state == "installed"`; тоді плагін мовчить про поля, які дає `sale`.
 
 Повний перелік меж і те, як усе влаштовано: [docs/how-it-works.md](docs/how-it-works.md).
 
