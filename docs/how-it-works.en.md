@@ -83,7 +83,6 @@ all functions and decorators (`http.route`, `ormcache`, `users`) as annotated wi
 | values that change their type: `total = False`, then `total = 5` | mypy decides that; an annotation helps |
 | names in a variable that is assigned several times or from which something is removed | only running code shows what it holds in the call |
 | names added with `append` and `update` | the same |
-| `ormcache` from `odoo.tools` of Odoo 20 in strict mode | the name is deprecated there; take it from `odoo.api` |
 | `super().x()` after `hasattr(super(), "x")` | mypy does not connect such a check with the call |
 | the global `env` in scripts for `odoo shell` | the file does not define it; `# type: ignore` helps |
 | a check on modules of Enterprise | their code is closed; the rules are the same, but the plugin has not been run on it |

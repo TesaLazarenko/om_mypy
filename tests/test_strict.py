@@ -17,11 +17,12 @@ FILE = "good/models/good.py"
 @pytest.mark.parametrize("version", VERSIONS)
 def test_strict(tmp_path: Path, version: str) -> None:
     project = make_project(tmp_path, version, STRICT)
-    if version == "20.0":  # It has moved there.
-        project.edit(FILE, "@tools.ormcache", "@api.ormcache")
-        project.edit(FILE, ", models, tools", ", models")
     options = ("good", *(newer(version) or ("--",)), "--strict")
     assert project.check(*options).startswith("Success")
+    if version == "20.0":  # Odoo has moved it there and deprecates the old place.
+        project.edit(FILE, "@tools.ormcache", "@api.ormcache")
+        project.edit(FILE, ", models, tools", ", models")
+        assert project.check(*options).startswith("Success")
 
     project.edit(FILE, "def action_open(self) -> dict[str, Any]:", "def action_open(self):")
     project.edit(FILE, "return self.good_ids.filtered", "return self.partner_id.filtered")

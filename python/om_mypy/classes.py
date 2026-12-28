@@ -24,6 +24,7 @@ from mypy.nodes import (
     Decorator,
     Expression,
     FuncDef,
+    ImportFrom,
     ListExpr,
     Lvalue,
     MemberExpr,
@@ -74,6 +75,9 @@ VARIABLE = "_OmMypyMethod"
 CALLABLE = "_OmMypyCallable"
 ITERATOR = "_OmMypyIterator"
 SELF = "_OmMypySelf"
+
+# The priority that mypy gives to an ordinary `from … import …`.
+PRI_HIGH = 5
 
 # Where a class keeps the names of its methods that return `Self`.
 METADATA = "om_mypy"
@@ -526,6 +530,21 @@ def annotate(types: Types, file: MypyFile) -> None:
         for function in found:
             if function and function.name not in typed_later:
                 _annotate(function)
+
+
+def import_moved_cache(file: MypyFile) -> list[tuple[int, str, int]]:
+    """Odoo 20 gives `odoo.tools.ormcache` from a function `__getattr__`, which has no types.
+    Writes the imports that it stands for, and tells the modules that they need."""
+    moved = [
+        ImportFrom("odoo.orm", 0, [("cache", None)]),
+        ImportFrom("odoo.orm.cache", 0, [("ormcache", None)]),
+    ]
+    for one in moved:
+        one.set_line(1)
+        one.is_top_level = True
+        file.imports.append(one)
+    file.defs[:0] = moved
+    return [(PRI_HIGH, one.id, 1) for one in moved]
 
 
 def _annotate(function: FuncDef) -> None:

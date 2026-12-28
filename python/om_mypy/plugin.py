@@ -75,6 +75,8 @@ class OdooPlugin(Plugin):
         is_foreign = is_odoo and not (module and self.core.is_checked(module))
         if self.types.is_strict and is_foreign:
             classes.annotate(self.types, file)
+        if file.fullname == "odoo.tools" and self.core.version == "20.0":
+            return classes.import_moved_cache(file)
         if module is None or not _uses_odoo(file):
             return []
         packages = [f"odoo.addons.{module}", *self.core.packages(module)]
