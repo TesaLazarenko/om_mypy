@@ -1,0 +1,39 @@
+# Copyright 2026 Taras Shabaranskyi
+# SPDX-License-Identifier: Apache-2.0
+
+from odoo import api, fields, models
+
+
+class OldApi(models.Model):
+    _name = "shop.old.api"
+    _description = "Old API"
+
+    name = fields.Char()
+
+    @api.model_create_multi
+    def create(self, vals_list):
+        # > shop.old.api
+        reveal_type(self)
+        records = super().create(vals_list)
+        # > shop.old.api
+        reveal_type(records)
+        return records
+
+    def write(self, vals):
+        # 17 > bool
+        # 18 19 20 > Literal[True]
+        reveal_type(super().write(vals))
+        return super().write(vals)
+
+    def search_it(self):
+        # > shop.old.api
+        reveal_type(self.create({"name": "x"}))
+        # > shop.old.api
+        reveal_type(self.search([], limit=1))
+        # > shop.old.api
+        reveal_type(self.copy())
+        # > shop.old.api
+        reveal_type(self.exists().ensure_one())
+        # 17 18 > bool
+        # 19 20 > Literal[True]
+        reveal_type(self.unlink())

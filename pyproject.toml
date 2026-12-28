@@ -27,6 +27,7 @@ exclude = ["rust-toolchain.toml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+norecursedirs = ["modules"]
 
 [tool.mypy]
 strict = true

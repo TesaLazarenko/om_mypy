@@ -32,11 +32,10 @@ const SAME_RECORDS: &[&str] = &[
     "with_user",
 ];
 
-/// What a call of a method without a type gives: `records`, `iterator`, `item` or a type.
+/// What a call of a method without a type gives: `records`, `item` or a type.
 pub(crate) fn result_of(method: &str) -> Option<&'static str> {
     Some(match method {
         name if SAME_RECORDS.contains(&name) => "records",
-        "__iter__" => "iterator",
         "__getitem__" => "item",
         "search_count" | "__len__" => "int",
         "write" | "unlink" | "__bool__" | "__contains__" => "bool",
@@ -45,7 +44,8 @@ pub(crate) fn result_of(method: &str) -> Option<&'static str> {
 }
 
 /// What attributes read as where Odoo declares something else: `env.cr` of Odoo 18 has a type
-/// without `execute`, a request that a controller sees always has an environment; Odoo 20
+/// without `execute`, Odoo 17 gives
+/// `ids` no type, a request that a controller sees always has an environment; Odoo 20
 /// gives the context a class that mypy cannot index.
 pub(crate) fn reading(class: &str, attribute: &str) -> Option<&'static str> {
     let is_environment = matches!(
@@ -53,7 +53,9 @@ pub(crate) fn reading(class: &str, attribute: &str) -> Option<&'static str> {
         "odoo.api.Environment" | "odoo.orm.environments.Environment"
     );
     let is_request = matches!(class, "odoo.http.Request" | "odoo.http.requestlib.Request");
+    let is_record = matches!(class, "odoo.models.BaseModel" | "odoo.orm.models.BaseModel");
     Some(match attribute {
+        "ids" if is_record => "ids",
         "cr" if is_environment => "Cursor",
         "context" if is_environment => "dict",
         "env" if is_request => "Environment",

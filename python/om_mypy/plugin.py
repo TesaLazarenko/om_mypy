@@ -58,7 +58,7 @@ class OdooPlugin(Plugin):
         self.types = Types(self.core, self.lookup_fully_qualified, options)
 
     def get_additional_deps(self, file: MypyFile) -> list[tuple[int, str, int]]:
-        if self.types.is_daemon and self.core.refresh():
+        if self.types.is_daemon and self.core.refresh(file.path):
             self.types.forget()
         module = self.core.module_of(file.fullname)
         if module is None or not _uses_odoo(file):
@@ -138,7 +138,11 @@ class OdooPlugin(Plugin):
         return None
 
     def get_function_hook(self, fullname: str) -> Callable[[FunctionContext], Type] | None:
-        return partial(methods.sql, self.types) if fullname == "odoo.tools.sql.SQL" else None
+        if fullname == "odoo.tools.sql.SQL":
+            return partial(methods.sql, self.types)
+        if "." not in fullname:  # `create of Item`, `"create" of "Item"`: a call of `super()`.
+            return partial(methods.super_result, self.types, fullname.replace('"', "").split()[0])
+        return None
 
     def get_function_signature_hook(
         self, fullname: str

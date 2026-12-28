@@ -41,6 +41,7 @@ from mypy.nodes import (
 from mypy.plugin import AnalyzeTypeContext, ClassDefContext, SemanticAnalyzerPluginInterface
 from mypy.plugins.common import add_method_to_class
 from mypy.semanal import SemanticAnalyzer
+from mypy.traverser import NameAndMemberCollector
 from mypy.typeanal import TypeAnalyser
 from mypy.types import AnyType, CallableType, Instance, NoneType, Type, TypeList, TypeOfAny, UnboundType
 
@@ -58,9 +59,11 @@ CODES = {
     }.items()
 }
 
-# Names that the plugin adds to the module of the decorators.
+# Names that the plugin adds to modules of Odoo to write types with them.
 VARIABLE = "_OmMypyMethod"
 CALLABLE = "_OmMypyCallable"
+ITERATOR = "_OmMypyIterator"
+SELF = "_OmMypySelf"
 
 # Attributes of every model that a model may compute in a property: Odoo only reads them.
 COMPUTED = ("_order", "_rec_names_search", "_table_query")
@@ -133,6 +136,7 @@ def set_members(types: Types, ctx: ClassDefContext) -> None:
         add_fields(info, answer.extra)
     api = ctx.api
     assert isinstance(api, SemanticAnalyzer)
+    open_domains(ctx.cls)
     unknown = declare_assigned(ctx.cls)
     if api.errors.file in api.errors.ignored_files:
         return
@@ -166,6 +170,8 @@ def _is_replaceable(value: Expression) -> bool:
 
 
 def is_empty(value: Expression) -> bool:
+    if isinstance(value, TupleExpr):
+        return not value.items
     return isinstance(value, NameExpr) and value.name in ("False", "None")
 
 
@@ -176,9 +182,8 @@ def declare_assigned(cls: ClassDef) -> list[MemberExpr]:
     for name in slots:
         add_variable(cls.info, name, any_type())
     found = []
-    for statement in cls.defs.body:
-        function = statement.func if isinstance(statement, Decorator) else statement
-        if not isinstance(function, FuncDef) or function.is_static or not function.arguments:
+    for function in functions(cls):
+        if function.is_static or not function.arguments:
             continue
         first = function.arguments[0].variable.name
         for assignment in _assignments(function.body):
@@ -189,6 +194,54 @@ def declare_assigned(cls: ClassDef) -> list[MemberExpr]:
         if target.name not in cls.info.names:
             add_variable(cls.info, target.name, any_type())
     return found
+
+
+def functions(cls: ClassDef) -> Iterator[FuncDef]:
+    """The methods that a class writes."""
+    for statement in cls.defs.body:
+        function = statement.func if isinstance(statement, Decorator) else statement
+        if isinstance(function, FuncDef):
+            yield function
+
+
+def open_domains(cls: ClassDef) -> None:
+    """Lets variables hold any terms: `domain = [("name", "=", "x")]` may get `("id", "=", 1)`
+    later, but mypy would take the first term for the type of all."""
+    for function in functions(cls):
+        parameters = {argument.variable.name for argument in function.arguments}
+        assigned: dict[str, AssignmentStmt] = {}
+        domains = set()
+        for one in _assignments(function.body):
+            for target in one.lvalues:
+                if isinstance(target, NameExpr) and target.name not in parameters:
+                    assigned.setdefault(target.name, one)
+                    if _is_domain(target.name, one.rvalue):
+                        domains.add(target.name)
+        if not domains:
+            continue
+        names = NameAndMemberCollector()
+        function.body.accept(names)
+        for name in domains:
+            uses = (use for use in names.name_exprs if use.name == name)
+            first = min(uses, key=lambda use: (use.line, use.column))
+            one = assigned[name]
+            if one.lvalues == [first] and one.type is None:
+                one.type = one.unanalyzed_type = any_type()
+
+
+def _is_domain(name: str, value: Expression) -> bool:
+    if not isinstance(value, ListExpr):
+        return False
+    if not value.items:
+        return name.endswith("domain")
+    return all(
+        isinstance(item, StrExpr)
+        and item.value in ("&", "|", "!")
+        or isinstance(item, TupleExpr)
+        and len(item.items) == 3
+        and isinstance(item.items[1], StrExpr)
+        for item in value.items
+    )
 
 
 def _slots(cls: ClassDef) -> list[str]:
@@ -211,6 +264,7 @@ def prepare(types: Types, ctx: ClassDefContext) -> None:
     `cls.partner = …`.
     """
     _report_unloaded(ctx)
+    open_domains(ctx.cls)
     for statement in ctx.cls.defs.body:
         if isinstance(statement, AssignmentStmt):
             if statement.type is None and is_empty(statement.rvalue):
@@ -293,6 +347,8 @@ def add_attributes(types: Types, ctx: ClassDefContext) -> None:
     """Declares what Odoo sets on a class of its own in ways that mypy does not see."""
     info = ctx.cls.info
     type_decorators(types, ctx.api)
+    if ctx.cls.fullname in BASES:
+        _type_iteration(ctx)
     for name, kind in types.core.attributes(info.fullname):
         if name in info.names:
             continue
@@ -317,6 +373,8 @@ def open_base_model(ctx: ClassDefContext) -> None:
         for statement in ctx.cls.defs.body:
             if isinstance(statement, AssignmentStmt):
                 _set_type(statement, COMPUTED, any_type())
+                if statement.type is None and is_empty(statement.rvalue):
+                    _set_type(statement, tuple(ctx.cls.info.names), any_type())
 
 
 def _set_type(statement: AssignmentStmt, names: tuple[str, ...], kind: Type) -> None:
@@ -368,6 +426,21 @@ def type_decorators(types: Types, api: SemanticAnalyzerPluginInterface) -> None:
             kind = CallableType(any_types, function.arg_kinds, function.arg_names, made, fallback)
         function.type = kind
         function.unanalyzed_type = kind
+
+
+def _type_iteration(ctx: ClassDefContext) -> None:
+    """Records of Odoo 17 do not tell what a loop over them gives."""
+    tree = ctx.api.modules[ctx.cls.info.module_name]
+    for function in functions(ctx.cls):
+        if function.name != "__iter__" or function.type is not None:
+            continue
+        for name, full_name in ((ITERATOR, "typing.Iterator"), (SELF, "typing_extensions.Self")):
+            known = ctx.api.lookup_fully_qualified(full_name)
+            tree.names[name] = SymbolTableNode(GDEF, known.node, plugin_generated=True)
+        fallback = ctx.api.named_type("builtins.function")
+        made = UnboundType(ITERATOR, [UnboundType(SELF)])
+        kind = CallableType([any_type()], [ARG_POS], ["self"], made, fallback)
+        function.type = function.unanalyzed_type = kind
 
 
 def _type_variable(api: SemanticAnalyzerPluginInterface, tree: MypyFile) -> UnboundType:

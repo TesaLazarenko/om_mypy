@@ -97,6 +97,8 @@ class Types:
 
     def named(self, name: str) -> ProperType:
         """The type behind a name that the core uses."""
+        if name == "ids":
+            return self.generic("builtins.list", self.named("int"))
         for full_name in _CLASSES.get(name, ()):
             if info := self.info(full_name):
                 return Instance(info, [any_type() for _ in info.type_vars])

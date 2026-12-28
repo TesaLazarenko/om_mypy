@@ -1,0 +1,208 @@
+# Copyright 2026 Taras Shabaranskyi
+# SPDX-License-Identifier: Apache-2.0
+
+"""The command: settings, paths, and the same answers however mypy is started."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+
+from conftest import Project
+
+ITEM = "shop/models/item.py"
+
+
+def change_field(project: Project) -> None:
+    project.edit(ITEM, "price = fields.Float()", "price = fields.Char(required=True)")
+
+
+def change_method(project: Project) -> None:
+    project.edit(ITEM, "def sell(self, price: float)", "def sell(self, price: float, when: str)")
+
+
+def change_body(project: Project) -> None:
+    project.edit(ITEM, "        return self.mark()\n", "        return self.mark() and self.nmae\n")
+
+
+def add_field(project: Project) -> None:
+    project.edit(ITEM, "    data = fields.Json()\n", "    data = fields.Json()\n    extra = fields.Char()\n")
+
+
+def remove_class(project: Project) -> None:
+    project.edit("shop/models/more.py", '_inherit = "shop.item"', '_inherit = "shop.tag"')
+
+
+def change_mixin(project: Project) -> None:
+    project.edit(ITEM, "def mark(self) -> bool:", "def mark(self) -> str:")
+
+
+def change_selection(project: Project) -> None:
+    project.edit(ITEM, '("sold", "Sold")]', '("sold", "Sold"), ("open", "Open")]')
+
+
+def add_dependency(project: Project) -> None:
+    project.edit("shop/__manifest__.py", '["base"]', '["base", "shop_far"]')
+
+
+def remove_dependency(project: Project) -> None:
+    project.edit("shop_ext/__manifest__.py", '["shop"]', '["base"]')
+
+
+def remove_import(project: Project) -> None:
+    project.edit("shop_ext/models/__init__.py", "import item, later", "import item")
+
+
+def add_file(project: Project) -> None:
+    text = (project.root / "shop_ext/models/later.py").read_text(encoding="utf-8")
+    (project.root / "shop_ext/models/new.py").write_text(
+        text.replace("even_later", "newest"), encoding="utf-8"
+    )
+    project.edit("shop_ext/models/__init__.py", "import item, later", "import item, later, new")
+
+
+def remove_module(project: Project) -> None:
+    (project.root / "shop_far").rename(project.root.parent / "elsewhere")
+
+
+CHANGES = [
+    change_field,
+    change_method,
+    change_body,
+    add_field,
+    remove_class,
+    change_mixin,
+    change_selection,
+    add_dependency,
+    remove_dependency,
+    remove_import,
+    add_file,
+    remove_module,
+]
+
+
+def messages(output: str) -> list[str]:
+    """The answers without the last line, which counts files."""
+    return sorted(output.splitlines()[:-1])
+
+
+@pytest.mark.parametrize("change", CHANGES, ids=lambda change: change.__name__)
+def test_a_cache_gives_what_a_clean_run_gives(
+    project: Project, change: Callable[[Project], None]
+) -> None:
+    before = project.check()
+    assert messages(project.check()) == messages(before)
+    change(project)
+    after = messages(project.check())
+    assert after == messages(project.check("--", "--cache-dir=other"))
+    assert after != messages(before)
+
+
+def test_a_daemon_gives_what_a_clean_run_gives(project: Project) -> None:
+    def clean() -> list[str]:
+        return [line for line in messages(project.check()) if line.startswith("shop")]
+
+    def daemon(*arguments: str) -> str:
+        """The daemon checks the directory that the command made."""
+        root = project.root / ".mypy_cache" / "om_mypy"
+        command = [sys.executable, "-m", "mypy.dmypy", *arguments]
+        environment = {**os.environ, "MYPYPATH": str(root)}
+        done = subprocess.run(
+            command, cwd=project.root, env=environment, capture_output=True, text=True, check=False
+        )
+        assert done.returncode in (0, 1), done.stderr
+        return done.stdout
+
+    def answers() -> list[str]:
+        options = ["--namespace-packages", "--explicit-package-bases", "--config-file"]
+        settings = str(project.root / ".mypy_cache/om_mypy/mypy.ini")
+        packages = [f"-podoo.addons.{name}" for name in ("shop", "shop_ext", "shop_far")]
+        output = daemon("run", "--", *options, settings, *packages)
+        start = ".mypy_cache/om_mypy/odoo/addons/"
+        return sorted(
+            line.removeprefix(start)
+            for line in output.splitlines()
+            if line.startswith(f"{start}shop")
+        )
+
+    try:
+        wanted = clean()
+        assert answers() == wanted
+        for change in (change_field, change_method, add_field, add_file, change_mixin):
+            change(project)
+            wanted = clean()
+            assert answers() == wanted, change
+    finally:
+        daemon("stop")
+
+
+def test_one_module_with_an_option_of_mypy(project: Project) -> None:
+    output = project.check("shop_far", "--", "--disallow-any-expr")
+    assert output.endswith("(checked 3 source files)\n") or "Success" in output
+    assert "shop/" not in output.replace("shop_far/", "")
+
+
+def test_paths_are_real_for_modules_elsewhere(project: Project, tmp_path_factory) -> None:
+    here = tmp_path_factory.mktemp("work")
+    (project.root / "pyproject.toml").rename(here / "pyproject.toml")
+    config = here / "pyproject.toml"
+    config.write_text(
+        config.read_text(encoding="utf-8") + f'addons = ["{project.root}"]\n', encoding="utf-8"
+    )
+    output = Project(here, project.odoo).check("shop_far", "shop_ext")
+    assert f"{project.root}/shop_ext/models/item.py:" in output
+
+
+def test_commands_can_run_at_the_same_time(project: Project) -> None:
+    started = [project.start(name) for name in ("shop", "shop_ext", "shop_far", "shop")]
+    ended = [process.communicate() for process in started]
+    assert all(errors == "" for _, errors in ended)
+    assert messages(ended[0][0]) == messages(ended[3][0])
+
+
+def test_the_settings_of_the_project_are_used(project: Project) -> None:
+    config = project.root / "pyproject.toml"
+    text = config.read_text(encoding="utf-8")
+    config.write_text(f"{text}[tool.mypy]\nstrict = true\n", encoding="utf-8")
+    process = project.start()
+    assert 'add "om_mypy.plugin" to plugins' in process.communicate()[1]
+    assert process.returncode == 2
+    config.write_text(
+        f'{text}[tool.mypy]\nplugins = ["om_mypy.plugin"]\nignore_missing_imports = true\n',
+        encoding="utf-8",
+    )
+    # Without `check_untyped_defs` mypy skips methods that have no annotations.
+    output = project.check("shop")
+    assert "By default the bodies of untyped functions are not checked" in output
+
+
+@pytest.mark.parametrize(
+    ("section", "message"),
+    [
+        ("", "no pyproject.toml has the section [tool.om_mypy]"),
+        ("[tool.om_mypy]\n", 'needs odoo = "path to Odoo"'),
+        ('[tool.om_mypy]\nodoo = "nowhere"\n', "nowhere"),
+        ('[tool.om_mypy]\nodoo = "."\nadon = []\n', "unknown key 'adon'"),
+        ('[tool.om_mypy]\nodoo = "."\naddons = "x"\n', "is not a list of paths"),
+        ("[tool.om_mypy\n", "pyproject.toml"),
+    ],
+)
+def test_wrong_settings_are_explained(tmp_path: Path, section: str, message: str) -> None:
+    (tmp_path / "pyproject.toml").write_text(section, encoding="utf-8")
+    process = Project(tmp_path, tmp_path).start()
+    output, errors = process.communicate()
+    assert (process.returncode, output) == (2, "")
+    assert errors.startswith("om-mypy: ")
+    assert message in errors
+    assert errors.count("\n") == 1
+
+
+def test_an_unknown_module_is_named(project: Project) -> None:
+    process = project.start("shpo")
+    assert process.communicate()[1] == "om-mypy: no module 'shpo'\n"
+    assert process.returncode == 2

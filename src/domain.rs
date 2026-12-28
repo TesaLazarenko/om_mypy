@@ -6,7 +6,7 @@
 use om_struct::{ModelRef, Value, Version, View};
 
 use crate::core::Core;
-use crate::field::{FieldType, is_set};
+use crate::field::FieldType;
 use crate::names::{Walk, hint, walk};
 
 const COMMON: [&str; 19] = [
@@ -32,64 +32,74 @@ const COMMON: [&str; 19] = [
 ];
 const SINCE_19: [&str; 4] = ["not =like", "not =ilike", "any!", "not any!"];
 
-/// What is wrong with the terms of one domain. A term is a tuple; other items join terms.
-pub(crate) fn check(core: &Core, view: &View, model: ModelRef<'_>, terms: &[Value]) -> Vec<String> {
-    terms
-        .iter()
-        .filter_map(|term| match term {
-            Value::Tuple(parts) | Value::List(parts) => Some(parts),
-            _ => None,
-        })
-        .flat_map(|parts| check_term(core, view, model, parts))
-        .collect()
+/// Where a domain is used.
+pub(crate) struct Place<'v> {
+    pub(crate) core: &'v Core,
+    pub(crate) view: &'v View,
+    /// Whether the database evaluates the domain, not a loop over records.
+    pub(crate) is_search: bool,
 }
 
-fn check_term(core: &Core, view: &View, model: ModelRef<'_>, parts: &[Value]) -> Vec<String> {
-    let [path, operator, value] = parts else {
-        return vec![format!(
-            "A term of a domain has 3 items, not {}",
-            parts.len()
-        )];
-    };
-    let (Some(path), Some(operator)) = (path.as_str(), operator.as_str()) else {
-        return Vec::new();
-    };
-    let version = view.snapshot().version();
-    let mut found: Vec<_> = wrong_operator(version, operator).into_iter().collect();
-    match walk(core, view, model, path) {
-        Walk::Missing(message) => found.push(message),
-        Walk::Unknown => {}
-        Walk::Field(field) => {
-            let kind = FieldType::new(&field, version);
-            if matches!(operator, "any" | "not any" | "any!" | "not any!")
-                && let Value::List(terms) = value
-                && let Some(comodel) = kind.comodel.as_deref()
-                && let Some(comodel) = view.model(comodel).found()
-            {
-                found.extend(check(core, view, comodel, terms));
-            }
-            if kind.kind == "selection"
-                && let Some(keys) = &kind.keys
-            {
-                found.extend(wrong_keys(path, keys, operator, value));
-            }
-            let is_searchable = is_set(&field, "store")
-                || field.argument("store").is_none()
-                || ["search", "related", "compute_sql", "company_dependent"]
-                    .iter()
-                    .any(|name| field.argument(name).is_some())
-                || field.delegation().is_some()
-                || field.has_unpack();
-            if !is_searchable {
-                found.push(format!(
+impl Place<'_> {
+    /// What is wrong with the terms of one domain. A term is a tuple; other items join terms.
+    pub(crate) fn check(&self, model: ModelRef<'_>, terms: &[Value]) -> Vec<String> {
+        terms
+            .iter()
+            .filter_map(|term| match term {
+                Value::Tuple(parts) | Value::List(parts) => Some(parts),
+                _ => None,
+            })
+            .flat_map(|parts| self.check_term(model, parts))
+            .collect()
+    }
+
+    fn check_term(&self, model: ModelRef<'_>, parts: &[Value]) -> Vec<String> {
+        let view = self.view;
+        let [path, operator, value] = parts else {
+            return vec![format!(
+                "A term of a domain has 3 items, not {}",
+                parts.len()
+            )];
+        };
+        let (Some(path), Some(operator)) = (path.as_str(), operator.as_str()) else {
+            return Vec::new();
+        };
+        let version = view.snapshot().version();
+        let mut found: Vec<_> = wrong_operator(version, operator).into_iter().collect();
+        match walk(self.core, view, model, path) {
+            Walk::Missing(message) => found.push(message),
+            Walk::Unknown => {}
+            Walk::Field(field) => {
+                let kind = FieldType::new(&field, version);
+                if matches!(operator, "any" | "not any" | "any!" | "not any!")
+                    && let Value::List(terms) = value
+                    && let Some(comodel) = kind.comodel.as_deref()
+                    && let Some(comodel) = view.model(comodel).found()
+                {
+                    found.extend(self.check(comodel, terms));
+                }
+                if let Some(keys) = &kind.keys {
+                    found.extend(wrong_keys(path, keys, operator, value));
+                }
+                let is_off = |flag| matches!(field.argument(flag), None | Some(Value::Bool(false)));
+                let is_searchable = !is_off("store")
+                    || !is_off("company_dependent")
+                    || ["search", "related", "compute_sql"]
+                        .iter()
+                        .any(|name| field.argument(name).is_some())
+                    || field.delegation().is_some()
+                    || field.has_unpack();
+                if self.is_search && !is_searchable {
+                    found.push(format!(
                     "Field \"{path}\" of Odoo model \"{}\" cannot be searched: it is not stored \
                      and has no search method",
                     model.name()
                 ));
+                }
             }
         }
+        found
     }
-    found
 }
 
 fn wrong_operator(version: Version, operator: &str) -> Option<String> {

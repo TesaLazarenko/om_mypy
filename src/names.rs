@@ -88,8 +88,22 @@ pub(crate) fn hint<'n>(name: &str, others: impl Iterator<Item = &'n str>) -> Str
     })
 }
 
-/// The number of inserted, removed and replaced characters between two names.
+/// Whether two swapped characters make one name of the other: `nmae`, `name`.
+fn is_swapped(left: &str, right: &str) -> bool {
+    let differ: Vec<_> = left
+        .chars()
+        .zip(right.chars())
+        .filter(|(one, other)| one != other)
+        .collect();
+    matches!(differ[..], [(one, other), (two, another)] if one == another && other == two)
+        && left.len() == right.len()
+}
+
+/// The number of inserted, removed and replaced characters between two names; a swap is one.
 fn distance(left: &str, right: &str) -> usize {
+    if is_swapped(left, right) {
+        return 1;
+    }
     let mut row: Vec<usize> = (0..=right.chars().count()).collect();
     for (line, character) in left.chars().enumerate() {
         let mut diagonal = line;
@@ -125,12 +139,13 @@ mod tests {
         assert_eq!(distance("citty", "city"), 1);
         assert_eq!(distance("", "abc"), 3);
         assert_eq!(distance("name", "name"), 0);
+        assert_eq!(distance("nmae", "name"), 1);
     }
 
     #[test]
     fn a_far_name_is_no_hint() {
         assert_eq!(hint("amount", ["partner_id"].into_iter()), "");
-        assert_eq!(hint("nmae", ["name", "date"].into_iter()), "");
+        assert_eq!(hint("nema", ["date"].into_iter()), "");
         assert_eq!(
             hint("partnr_id", ["partner_id", "date"].into_iter()),
             "; did you mean \"partner_id\"?"

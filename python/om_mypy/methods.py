@@ -25,6 +25,7 @@ from mypy.nodes import (
     NameExpr,
     RefExpr,
     StrExpr,
+    SuperExpr,
     TupleExpr,
     UnaryExpr,
     Var,
@@ -329,19 +330,28 @@ def result(types: Types, name: str, ctx: MethodContext) -> Type:
         return types.lift(place.file, default)
     if known == "records":
         return receiver
-    if known == "iterator":
-        return types.generic("typing.Iterator", receiver)
     if known == "item":
         return _indexed(place, model, receiver, ctx)
     return types.named(known)
+
+
+def super_result(types: Types, name: str, ctx: FunctionContext) -> Type:
+    """What `super().create(values)` gives."""
+    call = ctx.context
+    callee = call.callee if isinstance(call, CallExpr) else None
+    if not isinstance(callee, SuperExpr) or not callee.info:
+        return ctx.default_return_type
+    if types.model_of(callee.info.fullname) is None:
+        return ctx.default_return_type
+    records = Instance(callee.info, [])
+    return result(types, name, MethodContext(records, *ctx))
 
 
 def _is_loose(types: Types, kind: Type) -> bool:
     proper = get_proper_type(kind)
     if isinstance(proper, Instance):
         name = proper.type.fullname
-        is_iterator = name == "typing.Iterator" and _is_loose(types, proper.args[0])
-        return name in BASES or types.model_of(name) is not None or is_iterator
+        return name in BASES or types.model_of(name) is not None
     return isinstance(proper, AnyType)
 
 
@@ -428,7 +438,7 @@ def _check_call(place: Place, model: str, name: str, ctx: MethodContext) -> None
             check_values(place, model, expression)
     if name in DOMAINS and ctx.args:
         for expression in ctx.args[0]:
-            _check_domain(place, model, expression)
+            _check_domain(place, model, name, expression)
     if name in DOMAINS and not name.endswith("read_group"):
         for expression in _passed(ctx, "order"):
             if isinstance(expression, StrExpr):
@@ -456,16 +466,18 @@ def _check_path(place: Place, model: str, path: str, expression: Context) -> Non
         place.fail("odoo-field", error, expression)
 
 
-def _check_domain(place: Place, model: str, expression: Expression) -> None:
+def _check_domain(place: Place, model: str, method: str, expression: Expression) -> None:
     if not isinstance(expression, ListExpr):
         return
     for item in expression.items:
-        if isinstance(item, (TupleExpr, ListExpr)):
-            terms = [_plain(item)]
-            for message in place.types.core.check_domain(
-                place.module, model, terms, place.api.path
-            ):
-                place.fail("odoo-domain", message, item)
+        if not isinstance(item, (TupleExpr, ListExpr)):
+            continue
+        path = item.items[0] if item.items else None
+        core = place.types.core
+        if isinstance(path, StrExpr) and core.is_asked(place.api.path, path.value):
+            continue
+        for message in core.check_domain(place.module, model, method, [_plain(item)]):
+            place.fail("odoo-domain", message, item)
 
 
 def _plain(expression: Expression) -> object:

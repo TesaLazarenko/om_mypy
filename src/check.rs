@@ -12,7 +12,7 @@ use ruff_python_ast::{Expr, Stmt};
 use ruff_python_parser::parse_module;
 
 use crate::core::Core;
-use crate::domain;
+use crate::domain::Place;
 use crate::field;
 use crate::names::{Walk, no_field, no_method, order_fields, walk};
 
@@ -120,7 +120,12 @@ impl Check<'_> {
             self.add(member, "odoo-field", no_field(&comodel, inverse));
         }
         if let Some(Value::List(terms)) = argument(facts, "domain") {
-            for message in domain::check(self.core, view, comodel, terms) {
+            let place = Place {
+                core: self.core,
+                view,
+                is_search: true,
+            };
+            for message in place.check(comodel, terms) {
                 self.add(member, "odoo-domain", message);
             }
         }

@@ -18,7 +18,7 @@ pub(crate) struct FieldType {
     pub(crate) is_optional: bool,
     /// The model of the records, or none when only code knows it.
     pub(crate) comodel: Option<String>,
-    /// The keys of a selection, or the models of a reference, written as literals.
+    /// The keys of a selection, written as literals.
     pub(crate) keys: Option<Vec<String>>,
     /// The types that an assignment and `create` take; `any` for everything.
     pub(crate) accepts: Vec<&'static str>,
@@ -108,6 +108,9 @@ pub(crate) fn is_set(field: &FieldRef<'_>, flag: &str) -> bool {
 }
 
 fn keys(field: &FieldRef<'_>) -> Option<Vec<String>> {
+    if field.kind() != "selection" {
+        return None;
+    }
     let (Value::List(items) | Value::Tuple(items)) = field.argument("selection")? else {
         return None;
     };

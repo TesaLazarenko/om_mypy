@@ -6,17 +6,19 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use om_struct::{
-    DefinitionRef, Lookup, MemberContent, ModelKind, ModelRef, Project, Snapshot, Value, View,
+    DefinitionRef, Gap, Lookup, MemberContent, ModelKind, ModelRef, Project, Snapshot, Value, View,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 use crate::check::{Check, Finding, model_name};
-use crate::domain::{self, wrong_key};
+use crate::domain::{Place, wrong_key};
 use crate::field::FieldType;
 use crate::names::{Walk, hint, no_field, walk};
 use crate::orm;
@@ -39,6 +41,8 @@ pub(crate) struct Records {
 /// What one state of the files tells.
 struct State {
     snapshot: Snapshot,
+    /// When the reading of the files began, in seconds since 1970.
+    began: i64,
     views: HashMap<String, Option<View>>,
     sources: HashMap<PathBuf, Arc<Source>>,
     field_classes: Vec<String>,
@@ -62,8 +66,9 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl State {
-    fn new(snapshot: Snapshot) -> Self {
+    fn new(snapshot: Snapshot, began: i64) -> Self {
         Self {
+            began,
             field_classes: field_classes(&snapshot),
             test_models: None,
             snapshot,
@@ -168,6 +173,11 @@ impl Core {
     }
 }
 
+fn now() -> i64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.map_or(0, |time| time.as_secs().cast_signed())
+}
+
 /// The classes that modules put into `odoo.fields`: `fields.Serialized = Serialized`.
 fn field_classes(snapshot: &Snapshot) -> Vec<String> {
     let files = snapshot.modules().flat_map(|module| {
@@ -218,9 +228,10 @@ fn test_models(snapshot: &Snapshot) -> HashSet<String> {
 
 /// Whether no visible module declares a model that some of them extend.
 fn only_extended(view: &View, name: &str) -> bool {
-    view.model(name)
-        .found()
-        .is_some_and(|model| model.declared_by().next().is_none() && model.gaps().is_empty())
+    view.model(name).found().is_some_and(|model| {
+        let is_missing = |gap: &Gap| matches!(gap, Gap::MissingParent { .. });
+        model.declared_by().next().is_none() && model.gaps().iter().all(is_missing)
+    })
 }
 
 fn names<'v>(classes: impl Iterator<Item = DefinitionRef<'v>>) -> Vec<String> {
@@ -244,16 +255,23 @@ fn extra_fields(model: &ModelRef<'_>, classes: &[String]) -> Vec<String> {
 impl Core {
     #[new]
     fn new(odoo: PathBuf, addons: Vec<PathBuf>) -> PyResult<Self> {
+        let began = now();
         let project = Project::open(odoo, addons).map_err(|error| fail(&error))?;
-        let state = State::new(project.snapshot());
+        let state = State::new(project.snapshot(), began);
         Ok(Self {
             project: Mutex::new(project),
             state: Mutex::new(state),
         })
     }
 
-    /// Reads the sources again when some file changed; tells whether it did.
-    fn refresh(&self) -> PyResult<bool> {
+    /// Reads the sources again when this file is newer than what is known; tells whether the
+    /// sources changed.
+    fn refresh(&self, path: PathBuf) -> PyResult<bool> {
+        let changed = fs::metadata(path).map_or(i64::MAX, |found| found.ctime());
+        if changed < lock(&self.state).began {
+            return Ok(false);
+        }
+        let began = now();
         let before = self.snapshot();
         let mut project = lock(&self.project);
         project.refresh().map_err(|error| fail(&error))?;
@@ -266,7 +284,7 @@ impl Core {
                     .modules()
                     .map(|module| (module.name(), module.depends().collect::<Vec<_>>())));
         if !is_same {
-            *lock(&self.state) = State::new(after);
+            *lock(&self.state) = State::new(after, began);
         }
         Ok(!is_same)
     }
@@ -542,21 +560,21 @@ impl Core {
         &self,
         module: &str,
         model: &str,
+        method: &str,
         terms: Vec<Bound<'_, PyAny>>,
-        path: &str,
     ) -> Vec<String> {
         let terms: Vec<_> = terms.iter().map(to_value).collect();
-        let is_asked = terms.iter().any(|term| match term {
-            Value::Tuple(parts) => parts
-                .first()
-                .and_then(Value::as_str)
-                .is_some_and(|name| self.is_asked(path, name)),
-            _ => false,
-        });
         let view = self.view(module);
         let model = view.as_ref().and_then(|view| view.model(model).found());
         match (view.as_ref(), model) {
-            (Some(view), Some(model)) if !is_asked => domain::check(self, view, model, &terms),
+            (Some(view), Some(model)) => {
+                let place = Place {
+                    core: self,
+                    view,
+                    is_search: method != "filtered_domain",
+                };
+                place.check(model, &terms)
+            }
             _ => Vec::new(),
         }
     }
