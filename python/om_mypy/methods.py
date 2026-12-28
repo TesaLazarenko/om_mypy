@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 
 from mypy.checker import TypeChecker
 from mypy.checkmember import analyze_member_access
@@ -757,9 +757,7 @@ def check_values(place: Place, model: str, expression: Expression, line: int) ->
     """Checks the names and the values in `{"name": value}` and in lists of such dicts, as they
     are at a line."""
     removed = place.written.removed(expression)
-    for key, value in place.written.items(expression, line):
-        if isinstance(key, StrExpr) and key.value not in removed:
-            _check_value(place, model, key, value)
+    _check_items(place, model, place.written.items(expression, line), removed)
     for part, seen in place.written.parts(expression, line):
         if isinstance(part, ListExpr):
             for item in part.items:
@@ -767,9 +765,19 @@ def check_values(place: Place, model: str, expression: Expression, line: int) ->
         elif isinstance(part, ListComprehension):
             check_values(place, model, part.generator.left_expr, seen)
         elif isinstance(part, DictExpr):
-            for name, item in part.items:
-                if isinstance(name, StrExpr) and name.value not in removed:
-                    _check_value(place, model, name, item)
+            _check_items(place, model, part.items, removed)
+
+
+def _check_items(
+    place: Place,
+    model: str,
+    items: Iterable[tuple[Expression | None, Expression]],
+    removed: set[str],
+) -> None:
+    """Checks the keys and values of a dict, except for the keys that the code takes out."""
+    for key, value in items:
+        if isinstance(key, StrExpr) and key.value not in removed:
+            _check_value(place, model, key, value)
 
 
 def _check_value(place: Place, model: str, key: StrExpr, value: Expression) -> None:
@@ -820,20 +828,25 @@ def _check_commands(place: Place, model: str, value: Expression, line: int) -> N
         if isinstance(part, ListComprehension):
             items = [part.generator.left_expr]
         for item in items:
-            if isinstance(item, StarExpr):
-                _check_commands(place, model, item.expr, seen)
-            elif isinstance(item, TupleExpr):
-                for one in item.items[1:]:
-                    _check_ids(place, model, one)
-                if len(item.items) == 3:
-                    check_values(place, model, item.items[2], seen)
-            elif isinstance(item, CallExpr) and isinstance(item.callee, MemberExpr):
-                owner = item.callee.expr
-                if isinstance(owner, RefExpr) and owner.fullname.endswith(".Command"):
-                    for argument in item.args:
-                        _check_ids(place, model, argument)
-                    for argument in item.args[-1:]:
-                        check_values(place, model, argument, seen)
+            _check_command(place, model, item, seen)
+
+
+def _check_command(place: Place, model: str, item: Expression, line: int) -> None:
+    """Checks one command, or all that `*commands` puts into the list."""
+    if isinstance(item, StarExpr):
+        _check_commands(place, model, item.expr, line)
+    elif isinstance(item, TupleExpr):
+        for one in item.items[1:]:
+            _check_ids(place, model, one)
+        if len(item.items) == 3:
+            check_values(place, model, item.items[2], line)
+    elif isinstance(item, CallExpr) and isinstance(item.callee, MemberExpr):
+        owner = item.callee.expr
+        if isinstance(owner, RefExpr) and owner.fullname.endswith(".Command"):
+            for argument in item.args:
+                _check_ids(place, model, argument)
+            for argument in item.args[-1:]:
+                check_values(place, model, argument, line)
 
 
 def _check_ids(place: Place, model: str, value: Expression, code: str = "odoo-value") -> None:

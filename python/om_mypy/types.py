@@ -269,7 +269,7 @@ def merge(info: TypeInfo, model: list[TypeInfo], own: list[TypeInfo]) -> list[Ty
     of the ORM."""
     known = {one.fullname for one in model}
     rest = [one for one in own if one.fullname not in known]
-    at = next((i for i, one in enumerate(model) if one.fullname in BASES), len(model))
+    at = next((index for index, one in enumerate(model) if one.fullname in BASES), len(model))
     return [info, *model[:at], *rest[:-1], *model[at:], *rest[-1:]]
 
 

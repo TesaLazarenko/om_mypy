@@ -73,18 +73,23 @@ def main() -> int:
         return _check(root, asked, options, is_broken)
     os.close(writer)
     try:
-        with os.fdopen(reader, encoding="utf-8") as output:
-            wrong: list[str] = []  # The data file of every mistake in one.
-            for line in output:
-                shown = _summary(_real(line, root), wrong)
-                if error := DATA_ERROR.match(shown):
-                    wrong.append(error["file"])
-                print(shown, end="", flush=True)
+        _show(reader, root)
     except BrokenPipeError:  # `om-mypy | head`
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         return 1
     _, status = os.waitpid(child, 0)
     return os.waitstatus_to_exitcode(status) or is_broken[0]
+
+
+def _show(reader: int, root: Path) -> None:
+    """Prints what mypy writes, with the real paths."""
+    wrong: list[str] = []  # The data file of every mistake in one.
+    with os.fdopen(reader, encoding="utf-8") as output:
+        for line in output:
+            shown = _summary(_real(line, root), wrong)
+            if error := DATA_ERROR.match(shown):
+                wrong.append(error["file"])
+            print(shown, end="", flush=True)
 
 
 def _write_stubs(arguments: list[str]) -> int:

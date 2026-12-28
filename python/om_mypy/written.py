@@ -140,11 +140,12 @@ class Written:
         """The keys and values that a function puts into a dict that it gets, or into each dict of
         a list, before a line. The dict may have any other keys."""
         node = _local(expression)
-        for one in [node, *self._loops.get(node, [])] if node else []:
-            if one in self._given and one not in self._assigned:
-                for before, key, value in self._items.get(one, []):
-                    if before < line:
-                        yield key, value
+        nodes = [node, *self._loops.get(node, [])] if node else []
+        given = [one for one in nodes if one in self._given and one not in self._assigned]
+        for one in given:
+            for before, key, value in self._items.get(one, []):
+                if before < line:
+                    yield key, value
 
     def removed(self, expression: Expression) -> set[str]:
         """The keys that the function takes out of the dict."""

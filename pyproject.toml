@@ -25,7 +25,7 @@ classifiers = [
 ]
 
 [dependency-groups]
-dev = ["mypy", "pytest", "ruff"]
+dev = ["mypy", "pylint", "pytest", "ruff"]
 
 [tool.maturin]
 module-name = "om_mypy._native"
@@ -44,9 +44,41 @@ line-length = 100
 target-version = "py310"
 extend-exclude = ["tests/modules", "tests/strict"]
 
+[tool.ruff.format]
+quote-style = "double"
+
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "B", "C4", "N", "PL", "PTH", "RET", "RUF", "SIM", "UP"]
+preview = true
+explicit-preview-rules = true  # only preview rules listed by full code below (PLR1702)
+select = [
+    "E", "W",  # pycodestyle
+    "F",       # pyflakes
+    "I",       # isort
+    "B",       # bugbear
+    "UP",      # pyupgrade
+    "SIM",     # simplify
+    "C4",      # comprehensions
+    "N",       # naming
+    "PTH",     # pathlib
+    "RUF",     # ruff-specific
+    "RET",     # early return: no else after return/raise/continue/break
+    "PL",      # pylint
+    "PLR1702", # max nesting depth (preview)
+]
 ignore = ["PLR0911", "PLR0913", "PLR0917", "PLR2004"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["conftest", "om_mypy"]
+
+[tool.ruff.lint.pylint]
+max-nested-blocks = 3
+
+[tool.pylint.main]
+# ruff covers everything else; pylint only bans single-character names
+disable = ["all"]
+enable = ["disallowed-name"]
+ignore-paths = ["tests/modules/.*", "tests/strict/.*"]
+
+[tool.pylint.basic]
+bad-names-rgxs = ["^[a-zA-Z0-9]$"]
+good-names = ["_"]  # drop pylint's default i/j/k exemptions; "_" stays the throwaway name

@@ -14,10 +14,11 @@
 - Commits and local tags are allowed without asking. Say in the report that they are not pushed.
 
 # Code
-- Limits and lints are in `clippy.toml`, `rustfmt.toml` and `[lints]` of `Cargo.toml`. Before a commit run
-  `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `uv run ruff check`,
-  `uv run ruff format --check`, `uv run mypy python` and `uv run pytest`. The tests need `OM_MYPY_ODOO_SOURCES`: a directory
-  with the sources of Odoo in `17.0` … `20.0`; without it they are skipped.
+- Limits and lints are in `clippy.toml`, `rustfmt.toml`, `[lints]` of `Cargo.toml` and `[tool.ruff]`, `[tool.pylint]` of
+  `pyproject.toml`. Before a commit run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`,
+  `uv run ruff check`, `uv run ruff format --check`, `uv run pylint python tests`, `uv run mypy python` and
+  `uv run pytest`. The tests need `OM_MYPY_ODOO_SOURCES`: a directory with the sources of Odoo in `17.0` … `20.0`;
+  without it they are skipped.
 - When crates change, write `LICENSE-THIRD-PARTY` again: `cargo about generate --locked --fail -c about.toml about.hbs -o
   LICENSE-THIRD-PARTY`.
 - An exception to a lint needs a reason: `#[expect(clippy::..., reason = "...")]`.

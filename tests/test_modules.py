@@ -11,6 +11,7 @@ stands for its class; the module is named when it is not the module of the file.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -40,16 +41,22 @@ def expected(root: Path, version: str) -> Answers:
         ],
     }
     for path in sorted([*root.glob("shop*/**/*.py"), *root.glob("shop*/**/*.xml")]):
-        waiting: list[str] = []
-        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-            if comment := COMMENT.fullmatch(line):
-                versions = comment["versions"].split()
-                if not versions or version[:2] in versions:
-                    waiting.append(f"{comment['sign']} {comment['text']}")
-            elif waiting and not line.strip().startswith("#"):
-                found[str(path.relative_to(root)), number] = waiting
-                waiting = []
+        for number, answers in commented(path, version):
+            found[str(path.relative_to(root)), number] = answers
     return found
+
+
+def commented(path: Path, version: str) -> Iterator[tuple[int, list[str]]]:
+    """The lines of a file that have comments above them, with what these say."""
+    waiting: list[str] = []
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if comment := COMMENT.fullmatch(line):
+            versions = comment["versions"].split()
+            if not versions or version[:2] in versions:
+                waiting.append(f"{comment['sign']} {comment['text']}")
+        elif waiting and not line.strip().startswith("#"):
+            yield number, waiting
+            waiting = []
 
 
 def given(project: Project, output: str) -> Answers:

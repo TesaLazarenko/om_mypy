@@ -227,11 +227,11 @@ def _type_members(types: Types, cls: ClassDef) -> None:
             node.is_inferred = False
             node.is_ready = True
             typed.add(node)
-    for statement in cls.defs.body:
-        if isinstance(statement, AssignmentStmt):
-            for target in statement.lvalues:
-                if isinstance(target, NameExpr) and target.node in typed:
-                    target.is_inferred_def = False
+    assignments = (one for one in cls.defs.body if isinstance(one, AssignmentStmt))
+    for assignment in assignments:
+        for target in assignment.lvalues:
+            if isinstance(target, NameExpr) and target.node in typed:
+                target.is_inferred_def = False
 
 
 def replaceable(cls: ClassDef) -> set[str]:
@@ -264,19 +264,25 @@ def declare_assigned(cls: ClassDef) -> list[MemberExpr]:
     slots = _slots(cls)
     for name in slots:
         add_variable(cls.info, name, any_type())
-    found = []
-    for function in functions(cls):
-        if function.is_static or not function.arguments:
-            continue
-        first = function.arguments[0].variable.name
-        for assignment in _assignments(function.body):
-            for target in _attributes(assignment.lvalues, first):
-                if cls.info.get(target.name) is None and target.name not in slots:
-                    found.append(target)
+    found = [
+        target
+        for function in functions(cls)
+        for target in _own_targets(function)
+        if cls.info.get(target.name) is None and target.name not in slots
+    ]
     for target in found:
         if target.name not in cls.info.names:
             add_variable(cls.info, target.name, any_type())
     return found
+
+
+def _own_targets(function: FuncDef) -> Iterator[MemberExpr]:
+    """The attributes of its first argument that a method assigns."""
+    if function.is_static or not function.arguments:
+        return
+    first = function.arguments[0].variable.name
+    for assignment in _assignments(function.body):
+        yield from _attributes(assignment.lvalues, first)
 
 
 def functions(cls: ClassDef) -> Iterator[FuncDef]:
@@ -295,25 +301,31 @@ def open_domains(cls: ClassDef) -> None:
     """Lets variables hold any terms: `domain = [("name", "=", "x")]` may get `("id", "=", 1)`
     later, but mypy would take the first term for the type of all."""
     for function in functions(cls):
-        parameters = {argument.variable.name for argument in function.arguments}
-        assigned: dict[str, AssignmentStmt] = {}
-        domains = set()
-        for one in _assignments(function.body):
-            for target in one.lvalues:
-                if isinstance(target, NameExpr) and target.name not in parameters:
-                    assigned.setdefault(target.name, one)
-                    if _is_domain(target.name, one.rvalue):
-                        domains.add(target.name)
+        domains = _domains(function)
         if not domains:
             continue
         names = NameAndMemberCollector()
         function.body.accept(names)
-        for name in domains:
+        for name, one in domains.items():
             uses = (use for use in names.name_exprs if use.name == name)
             first = min(uses, key=lambda use: (use.line, use.column))
-            one = assigned[name]
             if one.lvalues == [first] and one.type is None:
                 one.type = one.unanalyzed_type = any_type()
+
+
+def _domains(function: FuncDef) -> dict[str, AssignmentStmt]:
+    """The variables that ever get a domain, each with its first assignment."""
+    parameters = {argument.variable.name for argument in function.arguments}
+    assigned: dict[str, AssignmentStmt] = {}
+    domains = set()
+    for one in _assignments(function.body):
+        for target in one.lvalues:
+            if not isinstance(target, NameExpr) or target.name in parameters:
+                continue
+            assigned.setdefault(target.name, one)
+            if _is_domain(target.name, one.rvalue):
+                domains.add(target.name)
+    return {name: one for name, one in assigned.items() if name in domains}
 
 
 def _is_domain(name: str, value: Expression) -> bool:
@@ -356,12 +368,18 @@ def prepare(types: Types, ctx: ClassDefContext) -> None:
             if statement.type is None and is_empty(statement.rvalue):
                 statement.type = statement.unanalyzed_type = any_type()
         elif isinstance(statement, Decorator) and statement.func.arguments:
-            names = {one.name for one in statement.original_decorators if isinstance(one, NameExpr)}
-            if "classmethod" in names:
-                owner = statement.func.arguments[0].variable
-                owner.is_self = True
-                if _sets_environment(statement.func, owner.name) and not ctx.cls.info.get("env"):
-                    add_variable(ctx.cls.info, "env", types.named("Environment"))
+            _prepare_decorated(types, ctx.cls.info, statement)
+
+
+def _prepare_decorated(types: Types, info: TypeInfo, method: Decorator) -> None:
+    """Lets a class method declare attributes as `self` does."""
+    names = {one.name for one in method.original_decorators if isinstance(one, NameExpr)}
+    if "classmethod" not in names:
+        return
+    owner = method.func.arguments[0].variable
+    owner.is_self = True
+    if _sets_environment(method.func, owner.name) and not info.get("env"):
+        add_variable(info, "env", types.named("Environment"))
 
 
 def _report_unloaded(ctx: ClassDefContext) -> None:
@@ -440,13 +458,14 @@ def add_attributes(types: Types, ctx: ClassDefContext) -> None:
 def open_base_model(ctx: ClassDefContext) -> None:
     """Makes mypy ask the plugin about names that a class of a model lacks: classes that are
     loaded later may have them."""
-    if ctx.cls.fullname in BASES:
-        open_class(ctx)
-        for statement in ctx.cls.defs.body:
-            if isinstance(statement, AssignmentStmt):
-                _set_type(statement, COMPUTED, any_type())
-                if statement.type is None and is_empty(statement.rvalue):
-                    _set_type(statement, tuple(ctx.cls.info.names), any_type())
+    if ctx.cls.fullname not in BASES:
+        return
+    open_class(ctx)
+    for statement in ctx.cls.defs.body:
+        if isinstance(statement, AssignmentStmt):
+            _set_type(statement, COMPUTED, any_type())
+            if statement.type is None and is_empty(statement.rvalue):
+                _set_type(statement, tuple(ctx.cls.info.names), any_type())
 
 
 def _set_type(statement: AssignmentStmt, names: tuple[str, ...], kind: Type) -> None:
