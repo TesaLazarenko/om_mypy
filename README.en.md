@@ -48,9 +48,18 @@ sale_order.py:19: error: Odoo model "res.partner" has no attribute "emial"; did 
 | `odoo-domain` | a term of a domain that cannot work: the operator, the path, a field without search, the id of a record of another model |
 | `odoo-value` | the field does not take such a value, the id is of a record of another model, or a `Selection` has no such key |
 | `odoo-xmlid` | an XML id that no file of data creates, or a record of another model: `env.ref`, `has_group`, `groups=`, `_for_xml_id` |
+| `odoo-data` | a file of data that Odoo cannot load: broken XML, or a file from the manifest that is not there |
+
+The same names are checked in the XML and CSV files that the manifest lists: models, fields and values of records, `ref`,
+`eval`, `%(…)d`, views with their buttons, domains and conditions, menus, groups. The message shows the line of the file:
+
+```text
+views/sale_order.xml:14: error: Odoo model "sale.order" has no field "note_cuont"; did you mean "note_count"?  [odoo-field]
+```
 
 All other messages are the usual ones of mypy: wrong arguments of methods, types that do not fit, `None` where nobody
-expects it. Messages are switched off as always: `# type: ignore[odoo-field]` or `disable_error_code` in the settings.
+expects it. Messages are switched off as always: `# type: ignore[odoo-field]` or `disable_error_code` in the settings. In XML write
+`<!-- type: ignore -->` on the line.
 
 ## Installation
 
@@ -91,7 +100,26 @@ om-mypy sale_note -- --strict
 ```
 
 The first run takes longer: mypy reads Odoo and the dependencies of the modules. Later it takes them from the cache in
-`.mypy_cache`.
+`.mypy_cache`; when nothing has changed, the answer comes in less than a second.
+
+### Editors
+
+Pyright, VS Code and PyCharm do not run plugins of mypy. For them the command writes the types of the models as the
+named modules see them:
+
+```bash
+om-mypy --stubs typings sale_note
+```
+
+Then `self.env["sale.order"].` offers the fields of the model, and `partner_id.country_id.code` has a type. Without names
+of modules all modules in `addons` count. Say where the directory is:
+
+- Pyright: `"stubPath": "typings"` in `pyrightconfig.json`;
+- VS Code: `"python.analysis.stubPath": "typings"`;
+- PyCharm: mark `typings` as a directory with sources (not tried in PyCharm itself yet).
+
+Run the command again after you add models or fields. The directory has links to Odoo and to the modules, so keep it out
+of git. Do not add it to `mypy_path`: the plugin does not need it.
 
 ### Your own settings of mypy
 
@@ -123,7 +151,8 @@ An empty field reads as `False` in Odoo, so an optional text field has the type 
 ## What it does not know
 
 - **XML ids made at run time** (`env.ref(f"account.{company.id}_tax")`) give `Any`. The plugin finds the others in the
-  XML and CSV files that the manifest lists. It does not check these files themselves.
+  XML and CSV files that the manifest lists.
+- **Python in XML**: the code of server actions and the expressions `t-if`, `t-out` in templates are not checked.
 - **Fields from the database** and Odoo Studio (`x_…`) are unknown: the code does not have them.
 - **A dict in a variable.** After `vals = {"name": "x"}` mypy takes all values for texts and objects to
   `vals["price"] = 1`. The annotation `vals: dict[str, Any] = {…}` helps.

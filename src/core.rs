@@ -27,11 +27,12 @@ use crate::check::{Check, Finding, model_name};
 use crate::data;
 use crate::domain::{Place, wrong_key};
 use crate::field::FieldType;
-use crate::layout::{Laid, lay_out};
+use crate::layout::{Laid, Stubs, lay_out};
 use crate::made::is_made;
 use crate::names::{Walk, hint, no_field, walk};
 use crate::orm;
 use crate::source::{Source, Spot};
+use crate::stub::stub;
 use crate::xml::{self, DataFinding};
 
 /// A message with its error code.
@@ -144,7 +145,7 @@ impl Core {
         })
     }
 
-    fn snapshot(&self) -> Snapshot {
+    pub(crate) fn snapshot(&self) -> Snapshot {
         lock(&self.state).snapshot.clone()
     }
 
@@ -845,7 +846,32 @@ impl Core {
     /// Makes the directory in which every module is `odoo.addons.<name>`.
     #[expect(clippy::needless_pass_by_value, reason = "Python gives the path away")]
     fn lay_out(&self, root: PathBuf) -> PyResult<Laid> {
-        lay_out(&self.snapshot(), &self.odoo, &self.addons, &root)
+        lay_out(&self.snapshot(), &self.odoo, &self.addons, &root, None)
+    }
+
+    /// Makes such a directory for editors, with a stub of the models that the modules see and with
+    /// changed files of Odoo.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "Python gives the values away"
+    )]
+    fn write_stubs(
+        &self,
+        root: PathBuf,
+        modules: Vec<String>,
+        files: HashMap<PathBuf, String>,
+    ) -> PyResult<()> {
+        let models =
+            stub(self, &modules).map_err(|error| PyValueError::new_err(error.to_string()))?;
+        let stubs = Stubs { models, files };
+        lay_out(
+            &self.snapshot(),
+            &self.odoo,
+            &self.addons,
+            &root,
+            Some(&stubs),
+        )?;
+        Ok(())
     }
 
     /// Reads the sources again when this file is newer than what is known; tells whether the

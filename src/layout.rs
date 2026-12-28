@@ -17,6 +17,8 @@ use pyo3::prelude::*;
 use ruff_python_ast::{Expr, Stmt};
 use ruff_python_parser::parse_module;
 
+use crate::stub::MODELS;
+
 /// Lies in a directory that this module made, so it may be replaced.
 const MARK: &str = ".om_mypy";
 
@@ -27,6 +29,14 @@ const TEMPORARY: &str = ".new-";
 /// cannot be read, and why Odoo does not load some modules.
 pub(crate) type Laid = (Vec<String>, Vec<String>, HashMap<String, String>);
 
+/// What editors read in such a directory.
+pub(crate) struct Stubs {
+    /// The stub of the models.
+    pub(crate) models: String,
+    /// Changed files of the package `odoo`, by their paths in it.
+    pub(crate) files: HashMap<PathBuf, String>,
+}
+
 /// Makes the directory. What is already right stays as it is, so that commands that run at the same
 /// time do not disturb each other.
 pub(crate) fn lay_out(
@@ -34,6 +44,7 @@ pub(crate) fn lay_out(
     odoo: &Path,
     addons: &[PathBuf],
     root: &Path,
+    stubs: Option<&Stubs>,
 ) -> PyResult<Laid> {
     let package = root.join("odoo");
     if package.exists() && !root.join(MARK).exists() {
@@ -46,14 +57,23 @@ pub(crate) fn lay_out(
     let modules = package.join("addons");
     fs::create_dir_all(&modules)?;
 
+    let changed = stubs.map(|stubs| &stubs.files);
     let mut top = Directory::new(&package);
     top.names.insert("addons".into());
     for entry in fs::read_dir(odoo.join("odoo"))? {
         let entry = entry?;
         let name = entry.file_name();
-        if name != "addons" && name != "__pycache__" {
+        if let Some(files) =
+            changed.filter(|files| files.keys().any(|path| path.starts_with(&name)))
+        {
+            write_changed(&entry.path(), &package, Path::new(&name), files)?;
+            top.names.insert(name);
+        } else if name != "addons" && name != "__pycache__" {
             top.link(name, &fs::canonicalize(entry.path())?)?;
         }
+    }
+    if let Some(stubs) = stubs {
+        Directory::new(root).write(&format!("{MODELS}.pyi"), &stubs.models)?;
     }
     if !top.names.contains(OsStr::new("__init__.py")) {
         top.write("__init__.pyi", &package_names(odoo)?)?;
@@ -77,6 +97,33 @@ pub(crate) fn lay_out(
     }
     inner.remove_others()?;
     Ok((names, unreadable(snapshot, addons), unavailable(snapshot)))
+}
+
+/// Writes a changed file in the place of a link; a directory with such files gets links to others.
+fn write_changed(
+    source: &Path,
+    package: &Path,
+    inside: &Path,
+    files: &HashMap<PathBuf, String>,
+) -> io::Result<()> {
+    let place = package.join(inside);
+    if let Some(text) = files.get(inside) {
+        let name = inside.to_string_lossy();
+        return Directory::new(package).write(&name, text);
+    }
+    fs::create_dir_all(&place)?;
+    let mut directory = Directory::new(&place);
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if let Some(text) = files.get(&inside.join(&name)) {
+            directory.write(&name.to_string_lossy(), text)?;
+            directory.names.insert(name);
+        } else if name != "__pycache__" {
+            directory.link(name, &fs::canonicalize(entry.path())?)?;
+        }
+    }
+    directory.remove_others()
 }
 
 fn unavailable(snapshot: &Snapshot) -> HashMap<String, String> {

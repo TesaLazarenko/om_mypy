@@ -17,6 +17,7 @@ mod names;
 mod orm;
 mod source;
 mod stamp;
+mod stub;
 mod xml;
 
 /// The compiled part of the package `om_mypy`.

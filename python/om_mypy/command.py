@@ -35,9 +35,11 @@ SUCCESS = re.compile(r"Success: no issues found in (.*)\n")
 DATA_ERROR = re.compile(rf"(?P<file>.+\.({'|'.join(DATA)})):\d+: error: ")
 SECTION = re.compile(r"^\[+(tool\.)?mypy[\].-]", re.MULTILINE)
 HELP = """usage: om-mypy [module ...] [-- option of mypy ...]
+       om-mypy --stubs directory [module ...]
 
 Checks modules of Odoo with mypy: the named ones, or all in the directories that `addons` in
-[tool.om_mypy] of pyproject.toml lists."""
+[tool.om_mypy] of pyproject.toml lists. With --stubs, writes stubs of the models that these modules
+see, for editors."""
 CACHE = Path(".mypy_cache")
 OPTIONS = ("--namespace-packages", "--explicit-package-bases", "--follow-imports=silent")
 OWN_CONFIG = (
@@ -56,6 +58,8 @@ def main() -> int:
     if "--version" in asked:
         print(f"om-mypy {__version__}")
         return 0
+    if asked[:1] == ["--stubs"]:
+        return _write_stubs(asked[1:])
     if strange := [name for name in asked if name.startswith("-")]:
         print(f"om-mypy: options of mypy go after `--`: om-mypy -- {strange[0]}", file=sys.stderr)
         return 2
@@ -81,6 +85,28 @@ def main() -> int:
         return 1
     _, status = os.waitpid(child, 0)
     return os.waitstatus_to_exitcode(status) or is_broken[0]
+
+
+def _write_stubs(arguments: list[str]) -> int:
+    """`om-mypy --stubs typings sale` writes what an editor needs into `typings`."""
+    if not arguments or arguments[0].startswith("-"):
+        print("om-mypy: --stubs needs a directory", file=sys.stderr)
+        return 2
+    directory, asked = Path(arguments[0]), arguments[1:]
+    try:
+        from om_mypy import stubs  # noqa: PLC0415
+
+        config = find()
+        core = Core(config.odoo, list(config.addons), asked)
+        if unknown := sorted({*asked}.difference(core.module_names())):
+            print(f"om-mypy: no module {unknown[0]!r}", file=sys.stderr)
+            return 2
+        own = [name for name in core.module_names() if core.is_checked(name)]
+        stubs.write(core, config.odoo, directory.absolute(), asked or own)
+    except (ConfigError, ValueError, OSError) as error:
+        print(f"om-mypy: {error}", file=sys.stderr)
+        return 2
+    return 0
 
 
 def _check(root: Path, asked: list[str], options: list[str], is_broken: mmap) -> int:

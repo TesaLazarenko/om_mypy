@@ -65,6 +65,11 @@ creates: `model_…`, `field_…`, `module_…`, records of parents in `_inherit
 name is written in quotes in the module of the record or in the module that refers to it, the plugin says nothing: code
 may create the record. A group of a module that is not a dependency is no mistake: for Odoo nobody is in it.
 
+**Files of data.** `src/xml.rs` checks the XML and CSV files of the manifest against the same models. A view is checked
+with the fields of its model; a view that inherits another one also with the fields of the lines inside. mypy cannot
+tell about such files, so the plugin prints these messages itself, with regard to the settings of mypy, and the command
+adds them to the count in the last line.
+
 **What is missing.** mypy asks about a name that the classes lack through `__getattr__`. The plugin reports a mistake only
 when `om_struct` is sure that there is no such name. The models that inherit an abstract model may have the name: then
 the plugin says nothing.
@@ -77,9 +82,24 @@ files of the module: which module has a model, which models that inherit an abst
 of the records that the files refer to with XML ids. When a dependency gets a field, mypy checks the files that see it
 even if they have not changed themselves.
 
+When only a part of a group of files has changed, mypy reads the others again without a word to plugins, and what the
+plugin has added to such a file is lost. The plugin adds something only to files of Odoo, so their data in the cache
+depends on all sources of Odoo.
+
+The command also leaves the answers that every run asks for in `.mypy_cache/om_mypy/remembered.json`. While no source
+changes, the structure is not read at all.
+
 `dmypy` works the same way: before a check the plugin reads the sources again if some file is newer than what it knows.
+The daemon does not watch XML and CSV files, so the plugin changes its version when they change, and `dmypy` starts anew.
 The command `om-mypy` does not start the daemon, because `dmypy` does not support `--follow-imports=silent`: it would show
 the mistakes of Odoo itself as well.
+
+## Editors
+
+`om-mypy --stubs` makes a directory of links like that of the command. The stub `om_mypy_models.pyi` has a class for every
+model: its bases are the classes that build the model, its fields have the types that the plugin gives. The file of Odoo
+with the environment is a copy there whose `Environment` takes `env["…"]` from the stub. The copies of the files of Odoo 17
+also declare `record.env` and `env.cr`, which Odoo itself does not.
 
 ## Strict mode
 
@@ -92,14 +112,14 @@ all functions and decorators (`http.route`, `ormcache`, `users`) as annotated wi
 | What is missing | Why |
 |---|---|
 | the model of a record whose XML id is made at run time | the sources do not have the id |
-| changes of XML for a running `dmypy` | the daemon watches only Python files; `dmypy restart` helps |
-| mistakes in XML and CSV files themselves | mypy checks only Python |
+| messages about XML and CSV files in plain `mypy` and `dmypy` | mypy tells only about files of Python, so the command `om-mypy` shows them |
+| code of server actions and expressions of templates in XML | the types of their variables are not in the sources |
 | fields `x_…` and methods replaced at run time | the sources do not have them |
 | types of values in `read` and `search_read` | a row is `dict[str, Any]`, because names of fields are often computed |
 | attributes made with `setattr` | the name is known only at run time |
 | values that change their type: `total = False`, then `total = 5` | mypy decides that; an annotation helps |
 | names in a variable that is assigned several times or whose keys are removed through a variable | only running code shows what it holds in the call |
-| values of a dict or a list that holds different things: `{"item": record, "count": 1}` | they share only the type `object`, with which nothing can be done, so the plugin reads them as `Any` |
+| values of a list that holds different things, and of such a dict when it changes later | they share only the type `object`, with which nothing can be done, so the plugin reads them as `Any` |
 | `super().x()` after `hasattr(super(), "x")` | mypy does not connect such a check with the call |
 | the global `env` in scripts for `odoo shell` | the file does not define it; `# type: ignore` helps |
 | a check on modules of Enterprise | their code is closed; the rules are the same, but the plugin has not been run on it |
@@ -111,5 +131,7 @@ all functions and decorators (`http.route`, `ormcache`, `users`) as annotated wi
 - `tests/strict`: a module with annotations passes `--strict` without messages, and mistakes put into it are found.
 - `tests/test_command.py`: after different changes the answer from the cache is the same as without it; the same
   for `dmypy`; settings, paths, runs at the same time.
+- `tests/test_stubs.py`: mypy without the plugin reads the types from the stubs. Pyright was tried by hand on all four
+  versions, PyCharm was not.
 - The standard modules of Odoo 17–20 and the repositories of OCA for 19.0 are checked in full: the plugin does not crash,
   and new groups of messages were looked at by hand.
