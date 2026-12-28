@@ -193,16 +193,40 @@ def reference(types: Types, ctx: MethodContext) -> Type:
     return records if is_sure or is_there else UnionType.make_union([records, types.named("none")])
 
 
-def mixed(ctx: MethodContext) -> Type:
+def mixed(types: Types, ctx: MethodContext) -> Type:
     """What a collection of different things gives: for mypy it holds `object`, the only type that
     they share, and nothing could be done with it."""
+    is_mixed = any(_is_object(one) for one in flatten(ctx.default_return_type))
+    if is_mixed and (kind := _kept(types, ctx)):
+        return kind
     return _without_object(ctx.default_return_type, 2)
+
+
+def _kept(types: Types, ctx: MethodContext) -> Type | None:
+    """The type of what `values["name"]` gives when the function itself has put it there."""
+    context = ctx.context
+    owner = context.base if isinstance(context, IndexExpr) else None
+    if isinstance(context, CallExpr) and isinstance(context.callee, MemberExpr):
+        owner = context.callee.expr
+    key = ctx.args[0][0] if ctx.args and ctx.args[0] else None
+    if not isinstance(owner, NameExpr) or not isinstance(key, StrExpr):
+        return None
+    place = Place(types, ctx.api)
+    kinds = [place.kind(value) for value in place.written.values(owner, key.value) or []]
+    plain = [one for one in kinds if isinstance(one, Instance) and not one.args]
+    if not plain or len(plain) != len(kinds) or len({one.type for one in plain}) != 1:
+        return None
+    return None if _is_object(plain[0]) else plain[0].copy_modified(last_known_value=None)
+
+
+def _is_object(kind: ProperType) -> bool:
+    return isinstance(kind, Instance) and kind.type.fullname == "builtins.object"
 
 
 def _without_object(typ: Type, depth: int) -> Type:
     proper = get_proper_type(typ)
     if isinstance(proper, Instance):
-        if proper.type.fullname == "builtins.object":
+        if _is_object(proper):
             return any_type()
         is_view = proper.type.fullname.startswith(("_collections_abc.", "typing."))
         if is_view and depth:

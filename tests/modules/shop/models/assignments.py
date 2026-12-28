@@ -15,6 +15,8 @@ class Item(models.Model):
         self.name = False
         self.name = None
         self.name = uuid.uuid4()
+        self.sequence = 2
+        # ! Incompatible types in assignment (expression has type "float", variable has type "int | Literal[''] | None")  [assignment]
         self.sequence = 2.5
         self.price = 3
         self.is_done = "yes"

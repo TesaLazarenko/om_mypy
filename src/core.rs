@@ -28,6 +28,7 @@ use crate::data;
 use crate::domain::{Place, wrong_key};
 use crate::field::FieldType;
 use crate::layout::{Laid, lay_out};
+use crate::made::is_made;
 use crate::names::{Walk, hint, no_field, walk};
 use crate::orm;
 use crate::source::{Source, Spot};
@@ -265,7 +266,16 @@ impl Core {
             found.extend(words(&text));
             ids.extend(source.ids.iter().cloned());
             asked.extend(source.asked.iter().filter(|name| !name.is_empty()).cloned());
+            let is_strange = |id: &String| {
+                let owner = id.split('.').next().unwrap_or_default();
+                snapshot.module(owner).is_none()
+            };
+            let has_strange = source.ids.iter().any(is_strange);
+            let path = file.to_string_lossy().into_owned();
             lock(&self.state).sources.insert(file, Arc::new(source));
+            if has_strange {
+                self.asks_for_strange(&path).hash(hasher);
+            }
         }
         for name in asked {
             self.view_fingerprint(&name).hash(hasher);
@@ -423,34 +433,6 @@ impl Core {
         })
     }
 
-    /// Whether the files of a module have the name of a record that no data file declares: code
-    /// may create it.
-    fn is_mentioned(module: &ModuleRef<'_>, name: &str) -> bool {
-        let files = files_with(
-            Path::new(module.path()).to_owned(),
-            &["py", "xml", "csv", "sql"],
-        );
-        let found = in_parallel(&files, |file| {
-            let text = fs::read_to_string(file).unwrap_or_default();
-            let has_maker = MAKERS.iter().any(|maker| text.contains(maker));
-            let is_part = |part: char| part.is_alphanumeric() || part == '_';
-            text.match_indices(name).any(|(at, _)| {
-                let (before, rest) = text.split_at(at);
-                let is_whole = !rest
-                    .get(name.len()..)
-                    .is_some_and(|rest| rest.starts_with(is_part));
-                // `"xml_id": "sale.order_1"` makes a record, and `env.ref("sale.order_1")` uses it.
-                let id = before.trim_end_matches(|one| is_part(one) || one == '.');
-                let is_made = || has_maker && !id.trim_end_matches(['"', '\'']).ends_with("ref(");
-                is_whole
-                    && (before.is_empty()
-                        || before.ends_with(['"', '\'', '\n'])
-                        || (before.ends_with('.') && is_made()))
-            })
-        });
-        found.contains(&true)
-    }
-
     /// Whether a module comes with another one.
     fn sees(&self, module: &str, other: &str) -> bool {
         self.view(module)
@@ -474,7 +456,7 @@ impl Core {
             if makers
                 .iter()
                 .flatten()
-                .any(|one| Self::is_mentioned(one, name))
+                .any(|one| is_made(Path::new(one.path()), id, owner.is_none()))
             {
                 return None;
             }
@@ -644,15 +626,6 @@ fn is_sql_view(model: &ModelRef<'_>) -> bool {
     });
     settings.next().unwrap_or(false)
 }
-
-/// What code that creates XML ids mentions.
-const MAKERS: [&str; 5] = [
-    "ir.model.data",
-    "\"xml_id\"",
-    "'xml_id'",
-    "_update_xmlids",
-    "_load_records",
-];
 
 /// The names in a text, with dots and without.
 fn words(text: &str) -> HashSet<String> {
@@ -1106,6 +1079,11 @@ impl Core {
         self.source(path).popped.clone()
     }
 
+    /// The variables of a file with a dict that only its function changes.
+    fn closed(&self, path: &str) -> Vec<Spot> {
+        self.source(path).closed.clone()
+    }
+
     /// Whether a file sets the attribute to a text that Odoo reads as a number: `"5"`.
     #[expect(clippy::needless_pass_by_value, reason = "Python gives the place away")]
     fn is_set_to_number(&self, path: &str, spot: Spot) -> bool {
@@ -1165,7 +1143,26 @@ impl Core {
         if self.is_asked(path, owner) || self.is_asked(path, id) {
             return None;
         }
+        if self.snapshot().module(owner).is_none() && self.asks_for_strange(path) {
+            return None;
+        }
         self.missing_record(module, id, wanted)
+    }
+
+    /// Whether a file asks for a model, a field or a module that no source has: then it also
+    /// serves modules that are not here.
+    fn asks_for_strange(&self, path: &str) -> bool {
+        let whole = self.whole_view();
+        let snapshot = self.snapshot();
+        let source = self.source(path);
+        let mut names = source.asked.iter().filter(|name| !name.is_empty());
+        names.any(|name| {
+            whole.model(name).found().is_none()
+                && snapshot.module(name).is_none()
+                && !whole
+                    .models()
+                    .any(|model| model.field(name).found().is_some())
+        })
     }
 
     /// Whether a file asks if something with this name is there.

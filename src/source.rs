@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet};
 
 use ruff_python_ast::visitor::{self, Visitor};
-use ruff_python_ast::{CmpOp, Expr, ExprCall, ExprCompare, Stmt};
+use ruff_python_ast::{CmpOp, Expr, ExprCall, ExprCompare, ExprName, Stmt};
 use ruff_python_parser::parse_module;
 use ruff_text_size::TextSize;
 
@@ -26,6 +26,9 @@ pub(crate) struct Source {
     pub(crate) popped: Vec<Spot>,
     /// The XML ids that the file refers to.
     pub(crate) ids: HashSet<String>,
+    /// The variables of functions with a dict that nothing else can change: each `values = {…}`
+    /// whose name is then only read or written by key, asked for a method of a dict or returned.
+    pub(crate) closed: Vec<Spot>,
 }
 
 impl Source {
@@ -48,7 +51,13 @@ struct Reader {
 }
 
 /// Calls that always ask.
-const QUESTIONS: [&str; 4] = ["hasattr", "getattr", "_get", "ensure_installed"];
+const QUESTIONS: [&str; 5] = [
+    "hasattr",
+    "getattr",
+    "_get",
+    "ensure_installed",
+    "fields_get",
+];
 
 /// Calls whose first argument is an XML id or a list of groups.
 const REFERENCES: [&str; 6] = [
@@ -166,6 +175,16 @@ impl Reader {
 
 impl<'a> Visitor<'a> for Reader {
     fn visit_stmt(&mut self, statement: &'a Stmt) {
+        if let Stmt::FunctionDef(function) = statement {
+            let mut uses = Uses::default();
+            uses.visit_body(&function.body);
+            for name in uses.dicts {
+                if !uses.open.contains(name.id.as_str()) {
+                    let spot = self.spot(name.range.start(), name.id.as_str());
+                    self.found.closed.push(spot);
+                }
+            }
+        }
         if let Stmt::Assign(assign) = statement
             && assign.value.is_string_literal_expr()
         {
@@ -210,6 +229,89 @@ impl<'a> Visitor<'a> for Reader {
     }
 }
 
+/// Methods that leave the values of a dict as they are.
+const READING: [&str; 5] = ["copy", "get", "items", "keys", "values"];
+
+/// How a function uses its variables.
+#[derive(Default)]
+struct Uses<'a> {
+    /// The targets of `values = {…}`.
+    dicts: Vec<&'a ExprName>,
+    /// The names of variables whose dict other code may change.
+    open: HashSet<&'a str>,
+}
+
+impl<'a> Visitor<'a> for Uses<'a> {
+    fn visit_stmt(&mut self, statement: &'a Stmt) {
+        match statement {
+            Stmt::Assign(assign) => {
+                self.visit_expr(&assign.value);
+                for target in &assign.targets {
+                    match target {
+                        Expr::Name(name) if assign.value.is_dict_expr() => self.dicts.push(name),
+                        Expr::Subscript(item) if item.slice.is_string_literal_expr() => {
+                            self.visit_expr(target);
+                        }
+                        Expr::Subscript(item) => {
+                            self.visit_expr(&item.slice);
+                            visitor::walk_expr(self, &item.value);
+                            self.open(&item.value);
+                        }
+                        _ => self.visit_expr(target),
+                    }
+                }
+            }
+            Stmt::AugAssign(assign) => {
+                if let Expr::Subscript(item) = &*assign.target {
+                    self.open(&item.value);
+                }
+                visitor::walk_stmt(self, statement);
+            }
+            Stmt::Return(result) if result.value.as_ref().is_some_and(|one| one.is_name_expr()) => {
+            }
+            _ => visitor::walk_stmt(self, statement),
+        }
+    }
+
+    fn visit_expr(&mut self, expression: &'a Expr) {
+        match expression {
+            Expr::Name(name) => {
+                self.open.insert(name.id.as_str());
+            }
+            Expr::Subscript(item) if item.value.is_name_expr() => self.visit_expr(&item.slice),
+            Expr::Call(call) => {
+                if let Expr::Attribute(method) = &*call.func
+                    && method.value.is_name_expr()
+                    && READING.contains(&method.attr.as_str())
+                {
+                    self.visit_arguments(&call.arguments);
+                } else {
+                    visitor::walk_expr(self, expression);
+                }
+            }
+            Expr::Compare(compare)
+                if matches!(*compare.ops, [CmpOp::In | CmpOp::NotIn])
+                    && compare.operands.last().is_some_and(Expr::is_name_expr) =>
+            {
+                compare
+                    .operands
+                    .first()
+                    .into_iter()
+                    .for_each(|one| self.visit_expr(one));
+            }
+            _ => visitor::walk_expr(self, expression),
+        }
+    }
+}
+
+impl<'a> Uses<'a> {
+    fn open(&mut self, owner: &'a Expr) {
+        if let Expr::Name(name) = owner {
+            self.open.insert(name.id.as_str());
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::Source;
@@ -234,6 +336,27 @@ def f(self):
                 .all(|name| asked.contains(*name))
         );
         assert_eq!(asked.len(), 4);
+    }
+
+    #[test]
+    fn dicts_that_nothing_changes_are_found() {
+        let text = "
+def f(self, key):
+    kept = {'a': 1}
+    kept['b'] = 2
+    given = {'a': 1}
+    self.change(given)
+    counted = {'a': 1}
+    counted['a'] += 1
+    unclear = {'a': 1}
+    unclear[key] = 1
+    if 'a' in kept:
+        return kept
+    return kept.get('a')
+";
+        let found = Source::new(text).closed;
+        let names: Vec<_> = found.iter().map(|(_, _, name)| name.as_str()).collect();
+        assert_eq!(names, ["kept"]);
     }
 
     #[test]

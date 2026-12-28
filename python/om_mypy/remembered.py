@@ -20,6 +20,7 @@ from om_mypy._native import Core, stamp
 from om_mypy.config import Config
 
 NAME = "remembered.json"
+DATA = ("xml", "csv", "sql")
 
 
 @dataclass(frozen=True)
@@ -47,7 +48,7 @@ class Known:
 def key_of(config: Config) -> list[object]:
     """Differs when a source, a setting or the plugin changes."""
     library = Path(_native.__file__).stat()
-    now = stamp(config.odoo, list(config.addons))
+    now = stamp(config.odoo, list(config.addons), ["py", *DATA])
     return [config.dump(), str(now), library.st_mtime_ns, library.st_size]
 
 

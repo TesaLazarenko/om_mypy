@@ -182,6 +182,7 @@ def test_a_daemon_gives_what_a_clean_run_gives(project: Project) -> None:
             add_file,
             change_mixin,
             rename_outside,
+            change_record,
         ):
             change(project)
             wanted = clean()

@@ -27,6 +27,8 @@ class Referring(models.Model):
         self.env.ref("shop.nothing", raise_if_not_found=False)
         self.env.ref(f"shop.{name}")
         self.env.ref("shop.made_here")
+        self.env.ref("shop.level_7_item")
+        self.env.ref("made_module.thing")
 
     def _mistakes(self):
         # ! Unknown XML id "shop.frist"; did you mean "shop.first"?  [odoo-xmlid]
@@ -45,11 +47,17 @@ class Referring(models.Model):
 
     def _mixed(self):
         mixed = {"item": self.env.ref("shop.first"), "count": 1, "names": {"a": self, "b": 1}}
-        # > Any
+        # > shop.item
         reveal_type(mixed["item"])
+        # ! Odoo model "shop.item" has no attribute "nothing"  [attr-defined]
+        mixed["item"].nothing
+        # > int
+        reveal_type(mixed["count"])
         mixed["names"]["c"] = 2
-        # > Any
+        # > shop.item
         reveal_type(mixed.get("item"))
+        # > Any
+        reveal_type(mixed["names"])
         for name, value in mixed.items():
             # > str
             reveal_type(name)
@@ -57,5 +65,9 @@ class Referring(models.Model):
             reveal_type(value)
         for value in mixed.values():
             value.anything()
+        given = {"item": self.env.ref("shop.first"), "count": 1}
+        str(given)
+        # > Any
+        reveal_type(given["item"])
         for one in [self.env.ref("shop.first"), 1, "x"]:
             one.anything()

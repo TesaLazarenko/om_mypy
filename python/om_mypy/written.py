@@ -71,7 +71,14 @@ def statements(block: Block | None) -> Iterator[Statement]:
 class Written:
     """The values of assignments, and what a local variable with one assignment holds."""
 
-    def __init__(self, tree: MypyFile, popped: list[tuple[int, int, str]]) -> None:
+    def __init__(
+        self,
+        tree: MypyFile,
+        popped: list[tuple[int, int, str]],
+        closed: list[tuple[int, int, str]],
+    ) -> None:
+        self._closed = {(line, column) for line, column, _ in closed}
+        self._targets: dict[Node, tuple[int, int]] = {}
         self._values: dict[int, Expression] = {}
         self._assigned: dict[Node, list[tuple[int, Expression]]] = {}
         self._added: dict[Node, list[tuple[int, Expression]]] = {}
@@ -144,6 +151,21 @@ class Written:
         node = _local(expression)
         return self._removed.get(node, set()) if node else set()
 
+    def values(self, expression: Expression, key: str) -> list[Expression] | None:
+        """All that a dict ever holds under a key; none when other code may change the dict."""
+        node = _local(expression)
+        if node is None or not self._is_plain(node) or self._targets[node] not in self._closed:
+            return None
+        [(_, made)] = self._assigned[node]
+        if not isinstance(made, DictExpr) or any(name is None for name, _ in made.items):
+            return None
+        later = [(name, value) for _, name, value in self._items.get(node, [])]
+        return [
+            value
+            for name, value in [*made.items, *later]
+            if isinstance(name, StrExpr) and name.value == key
+        ]
+
     def _is_plain(self, node: Node) -> bool:
         return len(self._assigned.get(node, [])) == 1 and node not in self._unclear
 
@@ -178,6 +200,7 @@ class Written:
                 self._forget(target)
             self._values[id(target)] = statement.rvalue
             if node := _local(target):
+                self._targets[node] = (target.line, target.column)
                 self._assigned.setdefault(node, []).append((statement.line, statement.rvalue))
             elif isinstance(target, IndexExpr) and (node := _local(target.base)):
                 item = (statement.line, target.index, statement.rvalue)

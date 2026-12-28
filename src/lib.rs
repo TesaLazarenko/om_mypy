@@ -12,6 +12,7 @@ mod data;
 mod domain;
 mod field;
 mod layout;
+mod made;
 mod names;
 mod orm;
 mod source;
@@ -35,9 +36,9 @@ mod _native {
     #[pymodule_export]
     use crate::field::FieldType;
 
-    /// A number that differs when a file that the core may read changes.
+    /// A number that differs when a file with one of the ends that the core may read changes.
     #[pyfunction]
-    fn stamp(python: Python<'_>, odoo: PathBuf, addons: Vec<PathBuf>) -> u64 {
-        python.detach(move || crate::stamp::stamp(&odoo, addons))
+    fn stamp(python: Python<'_>, odoo: PathBuf, addons: Vec<PathBuf>, ends: Vec<String>) -> u64 {
+        python.detach(move || crate::stamp::stamp(&odoo, addons, &ends))
     }
 }

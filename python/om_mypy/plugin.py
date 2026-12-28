@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable
 from functools import partial
 
@@ -23,9 +24,11 @@ from mypy.plugin import (
 )
 from mypy.types import FunctionLike, Type
 
+import om_mypy
 from om_mypy import classes, methods
-from om_mypy._native import Core, __version__
+from om_mypy._native import Core, stamp
 from om_mypy.config import ConfigError, find
+from om_mypy.remembered import DATA
 from om_mypy.types import BASES, ENVIRONMENTS, Types
 
 PRI_LOW = 20
@@ -89,7 +92,7 @@ class OdooPlugin(Plugin):
             return None
         module = self.core.module_of(ctx.id)
         return [
-            __version__,
+            om_mypy.__version__,
             self.core.version,
             module and self.core.fingerprint(module),
             self.types.is_strict,
@@ -173,7 +176,7 @@ class OdooPlugin(Plugin):
 
     def get_method_hook(self, fullname: str) -> Callable[[MethodContext], Type] | None:
         if fullname in COLLECTIONS:
-            return methods.mixed
+            return partial(methods.mixed, self.types)
         if not fullname.startswith("odoo."):
             return None
         owner, _, name = fullname.rpartition(".")
@@ -208,6 +211,24 @@ COLLECTIONS = {
 
 # The core that the command has made for its own needs, for the first plugin.
 ready: Core | None = None
+
+
+# The data files when a daemon began; without a daemon nobody asks.
+_began: list[int] = []
+
+
+def __getattr__(name: str) -> str:
+    """The daemon starts anew when the version of a plugin changes; that is how it learns about
+    XML files, which mypy does not watch."""
+    if name != "__version__" or "mypy.dmypy_server" not in sys.modules:
+        raise AttributeError(name)
+    try:
+        config = find()
+    except ConfigError:
+        return om_mypy.__version__
+    now = stamp(config.odoo, list(config.addons), [*DATA])
+    _began[:] = _began or [now]
+    return om_mypy.__version__ if _began == [now] else f"{om_mypy.__version__}-{now}"
 
 
 def _core() -> Core:

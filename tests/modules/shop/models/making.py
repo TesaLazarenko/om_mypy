@@ -10,4 +10,8 @@ class Making(models.AbstractModel):
 
     def _make(self):
         data = {"xml_id": "shop.made_here", "record": self, "noupdate": True}
+        files = [("made_module/__manifest__.py", "{}")]
+        for level in range(9):
+            self.env["ir.model.data"].create({"name": f"level_{level}_item", "module": "shop"})
         self.env["ir.model.data"]._update_xmlids([data])
+        return files

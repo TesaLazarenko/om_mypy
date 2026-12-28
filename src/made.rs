@@ -1,0 +1,210 @@
+// Copyright 2026 Taras Shabaranskyi
+// SPDX-License-Identifier: Apache-2.0
+
+//! XML ids that code gives to records.
+
+use std::collections::HashSet;
+use std::fs;
+use std::path::Path;
+
+use ruff_python_ast::visitor::{self, Visitor};
+use ruff_python_ast::{Expr, InterpolatedStringElement, Operator};
+use ruff_python_parser::parse_module;
+
+use crate::core::{files_with, in_parallel};
+
+/// What a file has when it creates records with XML ids.
+const MAKERS: [&str; 5] = [
+    "ir.model.data",
+    "\"xml_id\"",
+    "'xml_id'",
+    "_update_xmlids",
+    "_load_records",
+];
+
+/// A text that code puts together: its known pieces, and nothing for what running code adds.
+type Pattern = Vec<Option<String>>;
+
+/// Whether the files of a module may create the record: they have its name or put it together.
+/// Odoo does not know the owner when `is_strange`.
+pub(crate) fn is_made(directory: &Path, id: &str, is_strange: bool) -> bool {
+    let Some((owner, name)) = id.split_once('.') else {
+        return false;
+    };
+    let files = files_with(directory.to_owned(), &["py", "xml", "csv", "sql"]);
+    let found = in_parallel(&files, |file| {
+        let text = fs::read_to_string(file).unwrap_or_default();
+        let is_code = file.extension().is_some_and(|end| end == "py");
+        let is_maker = MAKERS.iter().any(|maker| text.contains(maker));
+        is_named(&text, name, is_maker || is_strange || !is_code)
+            || (is_strange && creates_module(&text, owner))
+            || (is_code
+                && is_maker
+                && patterns(&text)
+                    .iter()
+                    .any(|one| fits(one, id) || fits(one, name)))
+    });
+    found.contains(&true)
+}
+
+/// Whether a text has the name as a whole; after a dot it counts only when the file `makes`
+/// records: `"xml_id": "sale.order_1"` does, and `env.ref("sale.order_1")` does not.
+fn is_named(text: &str, name: &str, makes: bool) -> bool {
+    let is_part = |part: char| part.is_alphanumeric() || part == '_';
+    text.match_indices(name).any(|(at, _)| {
+        let (before, rest) = text.split_at(at);
+        let rest = rest.get(name.len()..).unwrap_or_default();
+        let id = before.trim_end_matches(|one| is_part(one) || one == '.');
+        let is_used = || {
+            let start = id.trim_end_matches(['"', '\'']);
+            start.ends_with("ref(") || start.ends_with("ref=")
+        };
+        let line = before.rsplit('\n').next().unwrap_or_default();
+        !line.trim_start().starts_with('#')
+            && !rest.starts_with(is_part)
+            && (before.is_empty()
+                || before.ends_with(['"', '\'', '\n'])
+                || (before.ends_with('.') && makes && !is_used()))
+    })
+}
+
+/// Whether a test writes a module of its own: `("foo/__manifest__.py", …)`.
+fn creates_module(text: &str, module: &str) -> bool {
+    text.contains(&format!("{module}/__manifest__.py"))
+}
+
+fn fits(pattern: &Pattern, text: &str) -> bool {
+    let known = pattern.iter().flatten().map(String::len).sum::<usize>();
+    if known < 4 {
+        return false; // `f"{module}.{name}"` suits everything.
+    }
+    let mut pieces = pattern.iter();
+    let mut rest = text;
+    if let Some(Some(start)) = pattern.first() {
+        pieces.next();
+        let Some(after) = rest.strip_prefix(start.as_str()) else {
+            return false;
+        };
+        rest = after;
+    }
+    if let Some(Some(end)) = pieces.clone().next_back() {
+        pieces.next_back();
+        let Some(before) = rest.strip_suffix(end.as_str()) else {
+            return false;
+        };
+        rest = before;
+    }
+    pieces.flatten().all(|piece| {
+        let after = rest.split_once(piece.as_str()).map(|(_, after)| after);
+        rest = after.unwrap_or_default();
+        after.is_some()
+    })
+}
+
+fn patterns(text: &str) -> HashSet<Pattern> {
+    let mut finder = Finder::default();
+    if let Ok(module) = parse_module(text) {
+        finder.visit_body(&module.syntax().body);
+    }
+    finder.found
+}
+
+#[derive(Default)]
+struct Finder {
+    found: HashSet<Pattern>,
+}
+
+impl<'a> Visitor<'a> for Finder {
+    fn visit_expr(&mut self, expression: &'a Expr) {
+        let pattern = pieces(expression);
+        if pattern.contains(&None) && pattern.iter().any(Option::is_some) {
+            self.found.insert(pattern);
+        } else {
+            visitor::walk_expr(self, expression);
+        }
+    }
+}
+
+/// The pieces of `f"wh_{x}"`, `"wh_" + x`, `"wh_%s" % x` and `"wh_{}".format(x)`.
+fn pieces(expression: &Expr) -> Pattern {
+    match expression {
+        Expr::StringLiteral(text) => vec![Some(text.value.to_str().to_owned())],
+        Expr::FString(text) => text
+            .value
+            .elements()
+            .map(|element| match element {
+                InterpolatedStringElement::Literal(piece) => Some(piece.value.to_string()),
+                InterpolatedStringElement::Interpolation(_) => None,
+            })
+            .collect(),
+        Expr::BinOp(sum) if sum.op == Operator::Add => {
+            [pieces(&sum.left), pieces(&sum.right)].concat()
+        }
+        Expr::BinOp(filled) if filled.op == Operator::Mod => match &*filled.left {
+            Expr::StringLiteral(text) => split(text.value.to_str(), '%', |rest| {
+                rest.find(char::is_alphabetic).map(|at| at + 1)
+            }),
+            _ => vec![None],
+        },
+        Expr::Call(call) => match &*call.func {
+            Expr::Attribute(method) if method.attr.as_str() == "format" => match &*method.value {
+                Expr::StringLiteral(text) => split(text.value.to_str(), '{', |rest| {
+                    rest.find('}').map(|at| at + 1)
+                }),
+                _ => vec![None],
+            },
+            _ => vec![None],
+        },
+        _ => vec![None],
+    }
+}
+
+/// The text around places that begin with a sign; `length` tells how long each of them is.
+fn split(text: &str, sign: char, length: impl Fn(&str) -> Option<usize>) -> Pattern {
+    let mut found = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(sign) {
+        found.push(Some(rest[..at].to_owned()));
+        found.push(None);
+        let Some(end) = length(&rest[at..]) else {
+            return found;
+        };
+        rest = &rest[at + end..];
+    }
+    found.push(Some(rest.to_owned()));
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{fits, is_named, patterns};
+
+    #[test]
+    fn ids_put_together_are_known() {
+        let text = r#"
+a = f"shop.wh_{x}_stock"
+b = "tax_%s_group" % x
+c = "medium_" + x
+d = "level_{}".format(x)
+e = f"{module}.{name}"
+"#;
+        let found = patterns(text);
+        let is_known = |id: &str| found.iter().any(|one| fits(one, id));
+        assert!(is_known("shop.wh_main_stock"));
+        assert!(is_known("tax_ten_group"));
+        assert!(is_known("medium_paper"));
+        assert!(is_known("level_1"));
+        assert!(!is_known("shop.wh_main"));
+        assert!(!is_known("other"));
+    }
+
+    #[test]
+    fn a_use_does_not_make_a_record() {
+        assert!(!is_named("env.ref(\"shop.one\")", "one", true));
+        assert!(!is_named("<field ref=\"shop.one\"/>", "one", true));
+        assert!(is_named("<asset id=\"shop.one\"/>", "one", true));
+        assert!(!is_named("x = \"shop.one\"", "one", false));
+        assert!(is_named("x = \"one\"", "one", false));
+        assert!(!is_named("# as in \"shop.one\"", "one", true));
+    }
+}
