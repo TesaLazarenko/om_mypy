@@ -14,7 +14,7 @@ crate-type = ["cdylib", "rlib"]
 doctest = false
 
 [dependencies]
-om_struct = { path = "../odoo_module_structure" }
+om_struct = { git = "https://github.com/TesaLazarenko/om_struct.git", tag = "v0.3.3" }
 pyo3 = { version = "0.30.1", features = ["abi3-py310"] }
 ruff_python_ast = "0.0.25"
 ruff_python_parser = { version = "0.0.25", features = ["stacker"] }

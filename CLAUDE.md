@@ -15,10 +15,14 @@
 
 # Code
 - Limits and lints are in `clippy.toml`, `rustfmt.toml` and `[lints]` of `Cargo.toml`. Before a commit run
-  `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` and `uv run pytest`.
+  `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `uv run ruff check`,
+  `uv run ruff format --check`, `uv run mypy python` and `uv run pytest`. The tests need `OM_MYPY_ODOO_SOURCES`: a directory
+  with the sources of Odoo in `17.0` … `20.0`; without it they are skipped.
+- When crates change, write `LICENSE-THIRD-PARTY` again: `cargo about generate --locked --fail -c about.toml about.hbs -o
+  LICENSE-THIRD-PARTY`.
 - An exception to a lint needs a reason: `#[expect(clippy::..., reason = "...")]`.
 - Few comments: a comment usually hides a design problem, so fix the name, the type or the structure instead. A short
   docstring that says what a function does is fine.
 - No code for theoretical cases: mention such a case and change the code only if the user says so.
 - Every source file starts with the two lines of copyright and SPDX license.
-- `README.md` is Ukrainian and the main one, `README.en.md` is its English copy: change both together.
+- Documents are in two languages: `X.md` is Ukrainian and the main one, `X.en.md` is its English copy. Change both together.

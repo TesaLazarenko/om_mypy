@@ -20,8 +20,7 @@ class OldApi(models.Model):
         return records
 
     def write(self, vals):
-        # 17 > bool
-        # 18 19 20 > bool
+        # > bool
         reveal_type(super().write(vals))
         return super().write(vals)
 
@@ -34,6 +33,5 @@ class OldApi(models.Model):
         reveal_type(self.copy())
         # > shop.old.api
         reveal_type(self.exists().ensure_one())
-        # 17 18 > bool
-        # 19 20 > bool
+        # > bool
         reveal_type(self.unlink())

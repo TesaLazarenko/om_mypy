@@ -1,23 +1,144 @@
 # om_mypy
 
-Українська | [English](README.en.md)
+**Українська** | [English](README.en.md)
 
-Плагін mypy для модулів Odoo. **Стан: каркас.** mypy його завантажує, але правил ще немає.
+Плагін mypy для модулів Odoo. Він читає вихідний код Odoo й ваших модулів і пояснює mypy те, чого той сам не бачить:
+з яких класів складається модель, які в неї поля й методи і що з цього видно з вашого модуля. Odoo не запускається,
+база даних не потрібна.
 
-Роботу поділено між трьома частинами:
+Підтримуються Odoo 17.0, 18.0, 19.0 і 20.0. Анотувати свій код не обов'язково.
 
-| Частина | Що робить |
+## Що він знаходить
+
+```python
+class SaleOrder(models.Model):
+    _inherit = "sale.order"
+
+    note_count = fields.Integer(compute="_compute_note_count")
+
+    @api.depends("order_line.nmae")
+    def _compute_note_count(self):
+        for order in self:
+            order.note_count = len(order.order_line.filtered("name"))
+
+    def action_note(self):
+        reveal_type(self.partner_id.country_id.code)
+        if self.state == "confirmed":
+            self.write({"client_order_ref": 5, "note_cuont": 1})
+        self.env["stock.picking"].search([("origin", "=", self.name)])
+        return self.partner_id.emial
+```
+
+```text
+sale_order.py:10: error: Odoo model "sale.order.line" has no field "nmae"; did you mean "name"?  [odoo-field]
+sale_order.py:15: note: Revealed type is "str"
+sale_order.py:16: error: "confirmed" is not a key of the selection "state" (draft, sent, sale, cancel)  [odoo-value]
+sale_order.py:17: error: Odoo model "sale.order" has no field "note_cuont"; did you mean "note_count"?  [odoo-field]
+sale_order.py:18: error: Odoo model "stock.picking" belongs to the module "stock", which is not among the dependencies of "sale_note"  [odoo-depends]
+sale_order.py:19: error: Odoo model "res.partner" has no attribute "emial"; did you mean "email"?  [attr-defined]
+```
+
+| Код | Про що повідомлення |
 |---|---|
-| mypy | виводить і перевіряє типи |
-| `om_struct` | знає структуру: з чого складається модель, які в неї поля й методи, що видно з модуля |
-| `om_mypy` | дає mypy цю структуру; правила в `src/` на Rust, у `python/` лише з'єднання з mypy |
+| `attr-defined` | у моделі немає такого поля чи методу |
+| `odoo-model` | моделі не існує або Odoo не завантажує файл із її класом |
+| `odoo-depends` | модель належить модулю, якого немає серед залежностей |
+| `odoo-field` | хибна назва поля в рядку: `related`, `depends`, `constrains`, `onchange`, `_order`, `mapped`, `create`, `write`… |
+| `odoo-method` | хибна назва методу в `compute`, `inverse`, `search`, `selection`, `group_expand` |
+| `odoo-domain` | умова домену, яка не спрацює: оператор, шлях, поле без пошуку |
+| `odoo-value` | поле не приймає такого значення або в `Selection` немає такого ключа |
+
+Решта повідомлень – звичайні повідомлення mypy: хибні аргументи методів, несумісні типи, `None` там, де його не
+чекають. Повідомлення вимикаються як завжди: `# type: ignore[odoo-field]` або `disable_error_code` у налаштуваннях.
+
+## Встановлення
+
+Потрібен Python 3.10 або новіший (для Odoo 20 – 3.12), Linux чи macOS. Готовий пакет `.whl` містить усе потрібне; щоб
+зібрати пакет із теки цього репозиторію, потрібен [Rust](https://rustup.rs):
+
+```bash
+pip install .
+```
+
+Ставте його в те саме середовище, де стоять бібліотеки Odoo: тоді mypy знає і їхні типи.
+
+## Запуск
+
+У `pyproject.toml` поруч із модулями вкажіть, де лежить Odoo:
+
+```toml
+[tool.om_mypy]
+odoo = "../odoo"
+addons = ["."]
+```
+
+| Ключ | Що вказати |
+|---|---|
+| `odoo` | тека з пакетом `odoo`: клон репозиторію Odoo або `site-packages`. Стандартні модулі додаються самі |
+| `addons` | теки, у яких **лежать** модулі: ваші та OCA. Без цього ключа – тека самого `pyproject.toml` |
+
+Шляхи рахуються від теки з `pyproject.toml`. Тоді:
+
+```bash
+om-mypy
+```
+
+Команда перевіряє всі модулі з `addons`. Можна назвати окремі модулі, а після `--` – параметри mypy:
+
+```bash
+om-mypy sale_note -- --strict
+```
+
+Перший запуск довший: mypy читає Odoo й залежності модулів. Далі він бере їх із кешу `.mypy_cache`.
+
+### Власні налаштування mypy
+
+Без них `om-mypy` вмикає `check_untyped_defs` та `ignore_missing_imports`. Якщо в проєкті є `mypy.ini` або розділ
+`[tool.mypy]`, діють вони, тож додайте туди плагін:
+
+```toml
+[tool.mypy]
+plugins = ["om_mypy.plugin"]
+check_untyped_defs = true
+ignore_missing_imports = true
+```
+
+Без `check_untyped_defs` mypy пропускає методи без анотацій, а таких в Odoo більшість.
+
+### Анотації
+
+Анотації необов'язкові, але з ними mypy перевіряє більше. Клас моделі в анотації означає записи моделі:
+
+```python
+def _prepare_note(self, partner: ResPartner) -> dict[str, Any]: ...
+```
+
+Порожнє поле в Odoo читається як `False`, тому необов'язкове текстове поле має тип `str | Literal[False]`. Для
+`required=True` це просто `str`.
+
+## Чого він не знає
+
+- **`env.ref("…")`** дає `Any`: модель запису відома лише з XML і CSV, а плагін читає тільки Python.
+- **Поля з бази даних** і Odoo Studio (`x_…`) невідомі: у коді їх немає.
+- **Словник у змінній.** Після `vals = {"name": "x"}` mypy вважає, що всі значення – рядки, і заперечить
+  `vals["price"] = 1`. Допомагає анотація `vals: dict[str, Any] = {…}`.
+- **Необов'язкові модулі.** Якщо файл перевіряє, чи є модель або поле (`"sale.order" in self.env`,
+  `hasattr(self, "x")`, `"x" in self._fields`), плагін мовчить про цю назву в усьому файлі.
+
+Повний перелік меж і те, як усе влаштовано: [docs/how-it-works.md](docs/how-it-works.md).
 
 ## Розробка
 
-Потрібні Rust, `uv` і проєкт `om_struct` у сусідній теці `../odoo_module_structure`.
-
 ```bash
-uv run pytest
+cargo test
 ```
 
-Ліцензія: Apache-2.0.
+```bash
+OM_MYPY_ODOO_SOURCES=/src/odoo uv run pytest
+```
+
+`OM_MYPY_ODOO_SOURCES` – тека, у якій лежать `17.0`, `18.0`, `19.0` і `20.0` з кодом Odoo. Без неї тести, яким потрібна
+Odoo, пропускаються.
+
+Ліцензія: [Apache-2.0](LICENSE). Ліцензії сторонніх бібліотек у готовому пакеті:
+[LICENSE-THIRD-PARTY](LICENSE-THIRD-PARTY).

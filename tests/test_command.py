@@ -31,7 +31,9 @@ def change_body(project: Project) -> None:
 
 
 def add_field(project: Project) -> None:
-    project.edit(ITEM, "    data = fields.Json()\n", "    data = fields.Json()\n    extra = fields.Char()\n")
+    project.edit(
+        ITEM, "    data = fields.Json()\n", "    data = fields.Json()\n    extra = fields.Char()\n"
+    )
 
 
 def remove_class(project: Project) -> None:

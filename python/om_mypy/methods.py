@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from operator import is_ as is_same
 
 from mypy.checker import TypeChecker
 from mypy.checkmember import analyze_member_access
@@ -38,7 +39,6 @@ from mypy.plugin import (
     MethodContext,
     MethodSigContext,
 )
-from mypy.subtypes import is_subtype
 from mypy.types import (
     AnyType,
     CallableType,
@@ -57,7 +57,7 @@ from om_mypy._native import FieldType
 from om_mypy.classes import CODES
 from om_mypy.types import BASES, Types, any_type, flatten
 
-VALUES = {"create": 0, "write": 0, "new": 0, "update": 0, "copy": 0, "copy_data": 0}
+VALUES = frozenset({"copy", "copy_data", "create", "new", "update", "write"})
 DOMAINS = frozenset(
     {
         "_read_group",
@@ -72,6 +72,7 @@ DOMAINS = frozenset(
 )
 LAMBDAS = frozenset({"filtered", "grouped", "mapped", "sorted"})
 SIGNATURES = LAMBDAS | DOMAINS | {"create", "browse"}
+# Where calls take a list of fields.
 FIELD_LISTS = {"read": 0, "fetch": 0, "search_read": 1, "search_fetch": 1}
 
 
@@ -86,6 +87,14 @@ class Place:
         self.module = types.viewer(self.file)
 
     def fail(self, code: str, message: str, place: Context) -> None:
+        """Reports once: for `x in y` mypy reads `x` again and takes any message, although it has
+        shown it already, for a sign that `in` does not work."""
+        watchers = [*self.api.errors.get_watchers()][::-1]
+        key = (self.file, place.line, place.column, message)
+        before = self.types.reported.setdefault(key, watchers)
+        if len(before) < len(watchers) and all(map(is_same, before, watchers)):
+            return
+        self.types.reported[key] = watchers
         self.api.fail(message, place, code=CODES[code])
 
     def kind(self, expression: Expression) -> ProperType | None:
@@ -283,9 +292,7 @@ def signature(types: Types, name: str, ctx: MethodSigContext) -> FunctionLike:
     if name == "create":
         if isinstance(first, AnyType) or default.arg_kinds[0] != ARG_POS:
             return default
-        values = types.generic(
-            "builtins.dict", types.named("str"), any_type()
-        )
+        values = types.generic("builtins.dict", types.named("str"), any_type())
         wide = UnionType.make_union([first, values])
         return default.copy_modified(arg_types=[wide, *default.arg_types[1:]])
     if name == "browse":
@@ -368,9 +375,7 @@ def _indexed(place: Place, model: str | None, receiver: Type, ctx: MethodContext
     return receiver if is_number else any_type()
 
 
-def _mapped(
-    place: Place, model: str, name: str, receiver: ProperType, ctx: MethodContext
-) -> Type:
+def _mapped(place: Place, model: str, name: str, receiver: ProperType, ctx: MethodContext) -> Type:
     types = place.types
     if not ctx.args or not ctx.args[0]:
         return types.lift(place.file, ctx.default_return_type)
@@ -380,10 +385,7 @@ def _mapped(
     if isinstance(argument, StrExpr):
         if argument.value:
             field, _ = types.core.path(place.module, model, argument.value)
-            if field is None:
-                value = any_type()
-            else:
-                value = types.value(place.file, field)
+            value = types.value(place.file, field) if field else any_type()
         else:
             value = receiver
     elif isinstance(kind, FunctionLike) and isinstance(kind.items[0], CallableType):
@@ -433,31 +435,36 @@ def _passed(ctx: MethodContext, name: str) -> list[Expression]:
 
 
 def _check_call(place: Place, model: str, name: str, ctx: MethodContext) -> None:
-    if name in VALUES and ctx.args:
-        for expression in ctx.args[0]:
-            check_values(place, model, expression)
-    if name in DOMAINS and ctx.args:
-        for expression in ctx.args[0]:
-            _check_domain(place, model, name, expression)
-    if name in DOMAINS and not name.endswith("read_group"):
-        for expression in _passed(ctx, "order"):
-            if isinstance(expression, StrExpr):
-                for term in expression.value.split(","):
-                    words = term.split()
-                    if words:
-                        _check_path(place, model, words[0].split(":")[0], expression)
-    at = FIELD_LISTS.get(name)
-    if at is not None and at < len(ctx.args):
-        for expression in ctx.args[at]:
-            for text, item in place.texts(expression):
+    """Checks the names of fields that a call passes as texts."""
+    first = ctx.args[0] if ctx.args else []
+    for expression in first if name in VALUES else []:
+        check_values(place, model, expression)
+    for expression in first if name in DOMAINS else []:
+        _check_domain(place, model, name, expression)
+    orders: list[Expression] = []
+    paths: list[Expression] = []
+    if name == "sorted":
+        orders = first
+    elif name in LAMBDAS:
+        paths = first
+    elif name in DOMAINS and not name.endswith("read_group"):
+        orders = _passed(ctx, "order")
+    if name in FIELD_LISTS:
+        paths = ctx.args[FIELD_LISTS[name]] if FIELD_LISTS[name] < len(ctx.args) else []
+    for expression in orders:
+        _check_order(place, model, expression)
+    for expression in paths:
+        for text, item in place.texts(expression):
+            if text:
                 _check_path(place, model, text, item)
-    if name in ("mapped", "filtered", "sorted", "grouped") and ctx.args and ctx.args[0]:
-        argument = ctx.args[0][0]
-        if isinstance(argument, StrExpr) and argument.value:
-            terms = argument.value.split(",") if name == "sorted" else [argument.value]
-            for term in terms:
-                if term.split():
-                    _check_path(place, model, term.split()[0], argument)
+
+
+def _check_order(place: Place, model: str, expression: Expression) -> None:
+    """Checks the fields of `"date desc, id"`."""
+    for term in expression.value.split(",") if isinstance(expression, StrExpr) else []:
+        words = term.split()
+        if words:
+            _check_path(place, model, words[0].split(":")[0], expression)
 
 
 def _check_path(place: Place, model: str, path: str, expression: Context) -> None:

@@ -21,7 +21,9 @@ from om_mypy.config import VARIABLE, ConfigError, find
 
 CACHE = Path(".mypy_cache")
 OPTIONS = ("--namespace-packages", "--explicit-package-bases", "--follow-imports=silent")
-OWN_CONFIG = "[mypy]\nplugins = om_mypy.plugin\ncheck_untyped_defs = True\nignore_missing_imports = True\n"
+OWN_CONFIG = (
+    "[mypy]\nplugins = om_mypy.plugin\ncheck_untyped_defs = True\nignore_missing_imports = True\n"
+)
 
 
 def main() -> int:

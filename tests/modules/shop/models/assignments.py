@@ -40,6 +40,8 @@ class Item(models.Model):
         # ! "open" is not a key of the selection "state" (draft, sold)  [odoo-value]
         if self.state in ("draft", "open"):
             pass
+        # ! "sad" is not a key of the selection "mood" (good, bad)  [odoo-value]
+        self.filtered(lambda item: item.mood in ("good", "sad"))
         # ! Incompatible types in assignment  [assignment]
         self.price = "x"
         # ! Incompatible types in assignment  [assignment]

@@ -43,7 +43,15 @@ from mypy.plugins.common import add_method_to_class
 from mypy.semanal import SemanticAnalyzer
 from mypy.traverser import NameAndMemberCollector
 from mypy.typeanal import TypeAnalyser
-from mypy.types import AnyType, CallableType, Instance, NoneType, Type, TypeList, TypeOfAny, UnboundType
+from mypy.types import (
+    AnyType,
+    CallableType,
+    Instance,
+    NoneType,
+    Type,
+    TypeList,
+    UnboundType,
+)
 
 from om_mypy.types import BASES, Types, add_fields, add_variable, any_type, merge
 
@@ -110,29 +118,7 @@ def set_members(types: Types, ctx: ClassDefContext) -> None:
     info = ctx.cls.info
     if types.model_of(info.fullname) is None:
         return
-    base = next((one for one in info.mro if one.fullname in BASES), None)
-    fields = set(types.core.class_fields(info.fullname))
-    fields |= {name for name in replaceable(ctx.cls) if name in info.names}
-    typed = set()
-    for name, symbol in info.names.items():
-        node = symbol.node
-        if not isinstance(node, Var) or (node.type is not None and not node.is_inferred):
-            continue
-        if name in fields or (name.startswith("_") and base and name in base.names):
-            declared = base.names[name].node if base and name in base.names else None
-            is_known = isinstance(declared, Var) and not declared.is_inferred and name not in fields
-            known = declared.type if isinstance(declared, Var) and is_known else None
-            if isinstance(known, Instance) and known.type.name == "frozendict":
-                known = None  # `_inherits = {…}` is a plain dict that Odoo freezes.
-            node.type = known or any_type()
-            node.is_inferred = False
-            node.is_ready = True
-            typed.add(node)
-    for statement in ctx.cls.defs.body:
-        if isinstance(statement, AssignmentStmt):
-            for target in statement.lvalues:
-                if isinstance(target, NameExpr) and target.node in typed:
-                    target.is_inferred_def = False
+    _type_members(types, ctx.cls)
     answer = types.core.bases(info.fullname)
     if answer:
         add_fields(info, answer.extra)
@@ -151,6 +137,35 @@ def set_members(types: Types, ctx: ClassDefContext) -> None:
     for finding in types.core.check_class(info.fullname):
         place = Context(finding.line, finding.column)
         api.fail(finding.message, place, serious=True, code=CODES[finding.code])
+
+
+def _type_members(types: Types, cls: ClassDef) -> None:
+    """Lets the hook of attributes tell the types of fields, and gives settings of the model such
+    as `_order` the types that Odoo declares."""
+    info = cls.info
+    base = next((one for one in info.mro if one.fullname in BASES), None)
+    fields = set(types.core.class_fields(info.fullname))
+    fields |= {name for name in replaceable(cls) if name in info.names}
+    typed = set()
+    for name, symbol in info.names.items():
+        node = symbol.node
+        if not isinstance(node, Var) or (node.type is not None and not node.is_inferred):
+            continue
+        if name in fields or (name.startswith("_") and base and name in base.names):
+            declared = base.names[name].node if base and name in base.names else None
+            is_known = isinstance(declared, Var) and not declared.is_inferred and name not in fields
+            known = declared.type if isinstance(declared, Var) and is_known else None
+            if isinstance(known, Instance) and known.type.name == "frozendict":
+                known = None  # `_inherits = {…}` is a plain dict that Odoo freezes.
+            node.type = known or any_type()
+            node.is_inferred = False
+            node.is_ready = True
+            typed.add(node)
+    for statement in cls.defs.body:
+        if isinstance(statement, AssignmentStmt):
+            for target in statement.lvalues:
+                if isinstance(target, NameExpr) and target.node in typed:
+                    target.is_inferred_def = False
 
 
 def replaceable(cls: ClassDef) -> set[str]:
@@ -236,14 +251,13 @@ def _is_domain(name: str, value: Expression) -> bool:
         return False
     if not value.items:
         return name.endswith("domain")
-    return all(
-        isinstance(item, StrExpr)
-        and item.value in ("&", "|", "!")
-        or isinstance(item, TupleExpr)
-        and len(item.items) == 3
-        and isinstance(item.items[1], StrExpr)
-        for item in value.items
-    )
+    return all(map(_is_term, value.items))
+
+
+def _is_term(item: Expression) -> bool:
+    if isinstance(item, TupleExpr):
+        return len(item.items) == 3 and isinstance(item.items[1], StrExpr)
+    return isinstance(item, StrExpr) and item.value in ("&", "|", "!")
 
 
 def _slots(cls: ClassDef) -> list[str]:
@@ -317,9 +331,12 @@ def _attributes(targets: list[Lvalue], owner: str) -> Iterator[MemberExpr]:
     for target in targets:
         if isinstance(target, (TupleExpr, ListExpr)):
             yield from _attributes(target.items, owner)
-        elif isinstance(target, MemberExpr) and isinstance(target.expr, NameExpr):
-            if target.expr.name == owner:
-                yield target
+        elif (
+            isinstance(target, MemberExpr)
+            and isinstance(target.expr, NameExpr)
+            and target.expr.name == owner
+        ):
+            yield target
 
 
 def _assignments(block: Block | None) -> Iterator[AssignmentStmt]:
@@ -426,7 +443,7 @@ def type_decorators(types: Types, api: SemanticAnalyzerPluginInterface) -> None:
         if name in makers:
             count = len(function.arg_kinds)
             any_types: list[Type] = [any_type()] * count
-            # Written as in a source, so that the variable belongs to the decorator, not to its maker.
+            # Written as in a source: the variable belongs to the decorator, not to its maker.
             made = UnboundType(CALLABLE, [TypeList([variable]), variable])
             kind = CallableType(any_types, function.arg_kinds, function.arg_names, made, fallback)
         function.type = kind

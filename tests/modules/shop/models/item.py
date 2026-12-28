@@ -39,6 +39,7 @@ class Item(models.Model):
     currency_id = fields.Many2one("res.currency")
     total = fields.Monetary(compute="_compute_total", store=True)
     state = fields.Selection([("draft", "Draft"), ("sold", "Sold")], required=True)
+    mood = fields.Selection([("good", "Good"), ("bad", "Bad")])
     day = fields.Date()
     moment = fields.Datetime(required=True)
     text = fields.Html()

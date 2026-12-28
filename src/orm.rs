@@ -43,10 +43,9 @@ pub(crate) fn result_of(method: &str) -> Option<&'static str> {
     })
 }
 
-/// What attributes read as where Odoo declares something else: `env.cr` of Odoo 18 has a type
-/// without `execute`, Odoo 17 gives
-/// `ids` no type, a request that a controller sees always has an environment; Odoo 20
-/// gives the context a class that mypy cannot index.
+/// What attributes read as where Odoo declares something else. Odoo 17 gives `ids` no type,
+/// `env.cr` of Odoo 18 has a type without `execute`, the context of Odoo 20 is of a class that mypy
+/// cannot index, and a request that a controller sees always has an environment.
 pub(crate) fn reading(class: &str, attribute: &str) -> Option<&'static str> {
     let is_environment = matches!(
         class,

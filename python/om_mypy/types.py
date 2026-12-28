@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable
 
+from mypy.errors import ErrorWatcher
 from mypy.nodes import MDEF, SymbolTable, SymbolTableNode, TypeInfo, Var
 from mypy.options import Options
 from mypy.subtypes import is_subtype
@@ -73,12 +74,14 @@ class Types:
         )
         self.is_analyzing = False
         self.used: dict[str, set[str]] = {}
+        self.reported: dict[tuple[str, int, int, str], list[ErrorWatcher]] = {}
         self._lookup = lookup
         self._models: dict[str, str | None] = {}
         self._records: dict[tuple[str, str], TypeInfo] = {}
 
     def forget(self) -> None:
         """Drops what older sources told."""
+        self.reported.clear()
         self._models.clear()
         self._records.clear()
 

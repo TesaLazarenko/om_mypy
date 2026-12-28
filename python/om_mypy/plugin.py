@@ -59,8 +59,8 @@ class OdooPlugin(Plugin):
             raise SystemExit(f"om_mypy: {error}") from error
         if options.python_version < self.core.python:
             oldest = ".".join(map(str, self.core.python))
-            text = f"Odoo {self.core.version} needs Python {oldest}: mypy takes --python-version {oldest}"
-            raise SystemExit(f"om_mypy: {text}")
+            needs = f"Odoo {self.core.version} needs Python {oldest}"
+            raise SystemExit(f"om_mypy: {needs}: mypy takes --python-version {oldest}")
         # Nobody can annotate the functions of others, and `--strict` reports one's own functions
         # without annotations where they are.
         options.untyped_calls_exclude.append("odoo")
@@ -82,7 +82,12 @@ class OdooPlugin(Plugin):
         if ctx.id != "odoo" and not ctx.id.startswith("odoo."):
             return None
         module = self.core.module_of(ctx.id)
-        return [__version__, self.core.version, module and self.core.fingerprint(module), self.types.is_strict]
+        return [
+            __version__,
+            self.core.version,
+            module and self.core.fingerprint(module),
+            self.types.is_strict,
+        ]
 
     def get_type_analyze_hook(self, fullname: str) -> Callable[[AnalyzeTypeContext], Type] | None:
         module = fullname.rpartition(".")[0]
@@ -125,9 +130,7 @@ class OdooPlugin(Plugin):
             return partial(methods.attribute, self.types, owner, name)
         return partial(methods.other_attribute, self.types)
 
-    def get_class_attribute_hook(
-        self, fullname: str
-    ) -> Callable[[AttributeContext], Type] | None:
+    def get_class_attribute_hook(self, fullname: str) -> Callable[[AttributeContext], Type] | None:
         """Lets classes use what `cls.partner = …` declares: to mypy it belongs to instances."""
         owner, _, name = fullname.rpartition(".")
         info = self.types.info(owner) if owner.startswith("odoo.") else None

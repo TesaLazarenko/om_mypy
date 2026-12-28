@@ -90,16 +90,19 @@ impl Place<'_> {
                     || field.delegation().is_some()
                     || field.has_unpack();
                 if self.is_search && !is_searchable {
-                    found.push(format!(
-                    "Field \"{path}\" of Odoo model \"{}\" cannot be searched: it is not stored \
-                     and has no search method",
-                    model.name()
-                ));
+                    found.push(not_searchable(path, model.name()));
                 }
             }
         }
         found
     }
+}
+
+fn not_searchable(path: &str, model: &str) -> String {
+    format!(
+        "Field \"{path}\" of Odoo model \"{model}\" cannot be searched: it is not stored and has \
+         no search method"
+    )
 }
 
 fn wrong_operator(version: Version, operator: &str) -> Option<String> {

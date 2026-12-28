@@ -1,23 +1,146 @@
 # om_mypy
 
-[Українська](README.md) | English
+[Українська](README.md) | **English**
 
-A mypy plugin for Odoo modules. **State: a skeleton.** mypy loads it, but it has no rules yet.
+A mypy plugin for Odoo modules. It reads the sources of Odoo and of your modules and explains to mypy what mypy cannot
+see: which classes a model consists of, which fields and methods it has and what of that your module sees. Odoo is not
+started and no database is needed.
 
-The work is divided between three parts:
+Odoo 17.0, 18.0, 19.0 and 20.0 are supported. You do not have to annotate your code.
 
-| Part | What it does |
+## What it finds
+
+```python
+class SaleOrder(models.Model):
+    _inherit = "sale.order"
+
+    note_count = fields.Integer(compute="_compute_note_count")
+
+    @api.depends("order_line.nmae")
+    def _compute_note_count(self):
+        for order in self:
+            order.note_count = len(order.order_line.filtered("name"))
+
+    def action_note(self):
+        reveal_type(self.partner_id.country_id.code)
+        if self.state == "confirmed":
+            self.write({"client_order_ref": 5, "note_cuont": 1})
+        self.env["stock.picking"].search([("origin", "=", self.name)])
+        return self.partner_id.emial
+```
+
+```text
+sale_order.py:10: error: Odoo model "sale.order.line" has no field "nmae"; did you mean "name"?  [odoo-field]
+sale_order.py:15: note: Revealed type is "str"
+sale_order.py:16: error: "confirmed" is not a key of the selection "state" (draft, sent, sale, cancel)  [odoo-value]
+sale_order.py:17: error: Odoo model "sale.order" has no field "note_cuont"; did you mean "note_count"?  [odoo-field]
+sale_order.py:18: error: Odoo model "stock.picking" belongs to the module "stock", which is not among the dependencies of "sale_note"  [odoo-depends]
+sale_order.py:19: error: Odoo model "res.partner" has no attribute "emial"; did you mean "email"?  [attr-defined]
+```
+
+| Code | What the message is about |
 |---|---|
-| mypy | infers and checks types |
-| `om_struct` | knows the structure: what a model consists of, its fields and methods, what a module sees |
-| `om_mypy` | gives mypy this structure; the rules are in `src/` in Rust, `python/` only connects them to mypy |
+| `attr-defined` | the model has no such field or method |
+| `odoo-model` | the model does not exist, or Odoo does not load the file with its class |
+| `odoo-depends` | the model belongs to a module that is not among the dependencies |
+| `odoo-field` | a wrong name of a field in a text: `related`, `depends`, `constrains`, `onchange`, `_order`, `mapped`, `create`, `write`… |
+| `odoo-method` | a wrong name of a method in `compute`, `inverse`, `search`, `selection`, `group_expand` |
+| `odoo-domain` | a term of a domain that cannot work: the operator, the path, a field without search |
+| `odoo-value` | the field does not take such a value, or a `Selection` has no such key |
+
+All other messages are the usual ones of mypy: wrong arguments of methods, types that do not fit, `None` where nobody
+expects it. Messages are switched off as always: `# type: ignore[odoo-field]` or `disable_error_code` in the settings.
+
+## Installation
+
+Python 3.10 or newer is required (3.12 for Odoo 20), on Linux or macOS. A ready `.whl` package has everything inside; to
+build the package from the directory of this repository you need [Rust](https://rustup.rs):
+
+```bash
+pip install .
+```
+
+Install it into the environment that has the libraries of Odoo: then mypy knows their types as well.
+
+## Running
+
+Say where Odoo is in a `pyproject.toml` next to your modules:
+
+```toml
+[tool.om_mypy]
+odoo = "../odoo"
+addons = ["."]
+```
+
+| Key | What to give |
+|---|---|
+| `odoo` | the directory that holds the package `odoo`: a clone of the Odoo repository or `site-packages`. The standard modules are added automatically |
+| `addons` | the directories that **hold** modules: yours and those of OCA. Without the key it is the directory of `pyproject.toml` |
+
+Paths are relative to the directory of `pyproject.toml`. Then:
+
+```bash
+om-mypy
+```
+
+The command checks all modules in `addons`. You can name single modules and, after `--`, options of mypy:
+
+```bash
+om-mypy sale_note -- --strict
+```
+
+The first run takes longer: mypy reads Odoo and the dependencies of the modules. Later it takes them from the cache in
+`.mypy_cache`.
+
+### Your own settings of mypy
+
+Without them `om-mypy` switches on `check_untyped_defs` and `ignore_missing_imports`. If the project has a `mypy.ini` or
+a section `[tool.mypy]`, those are used, so add the plugin there:
+
+```toml
+[tool.mypy]
+plugins = ["om_mypy.plugin"]
+check_untyped_defs = true
+ignore_missing_imports = true
+```
+
+Without `check_untyped_defs` mypy skips methods that have no annotations, and most methods in Odoo have none.
+
+### Annotations
+
+Annotations are optional, but mypy checks more with them. The class of a model in an annotation means records of the
+model:
+
+```python
+def _prepare_note(self, partner: ResPartner) -> dict[str, Any]: ...
+```
+
+An empty field reads as `False` in Odoo, so an optional text field has the type `str | Literal[False]`. With
+`required=True` it is just `str`.
+
+## What it does not know
+
+- **`env.ref("…")`** gives `Any`: only XML and CSV tell the model of the record, and the plugin reads only Python.
+- **Fields from the database** and Odoo Studio (`x_…`) are unknown: the code does not have them.
+- **A dict in a variable.** After `vals = {"name": "x"}` mypy takes all values for texts and objects to
+  `vals["price"] = 1`. The annotation `vals: dict[str, Any] = {…}` helps.
+- **Optional modules.** When a file asks whether a model or a field is there (`"sale.order" in self.env`,
+  `hasattr(self, "x")`, `"x" in self._fields`), the plugin says nothing about this name in the whole file.
+
+All limits and how everything works: [docs/how-it-works.en.md](docs/how-it-works.en.md).
 
 ## Development
 
-It needs Rust, `uv` and the project `om_struct` in the directory `../odoo_module_structure`.
-
 ```bash
-uv run pytest
+cargo test
 ```
 
-License: Apache-2.0.
+```bash
+OM_MYPY_ODOO_SOURCES=/src/odoo uv run pytest
+```
+
+`OM_MYPY_ODOO_SOURCES` is a directory with the sources of Odoo in `17.0`, `18.0`, `19.0` and `20.0`. Without it the
+tests that need Odoo are skipped.
+
+License: [Apache-2.0](LICENSE). Licenses of third-party libraries in the built package:
+[LICENSE-THIRD-PARTY](LICENSE-THIRD-PARTY).

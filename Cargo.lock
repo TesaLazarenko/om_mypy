@@ -278,6 +278,7 @@ dependencies = [
 [[package]]
 name = "om_struct"
 version = "0.3.3"
+source = "git+https://github.com/TesaLazarenko/om_struct.git?tag=v0.3.3#eb0ad998e77c04bccc12d320a29b1c09b93138f4"
 dependencies = [
  "ruff_python_ast",
  "ruff_python_parser",
