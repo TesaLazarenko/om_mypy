@@ -1,0 +1,10 @@
+/target
+/.idea/
+/.sources/
+/.venv/
+/dist/
+/uv.lock
+/python/om_mypy/*.so
+__pycache__/
+.mypy_cache/
+.pytest_cache/
