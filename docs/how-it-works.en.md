@@ -17,6 +17,21 @@ plugin, the [README](../README.en.md) is enough.
 The core knows nothing about the classes of mypy: it answers with words such as `str`, `records`, `date`. `types.py`
 translates them.
 
+**The border.** Rust reads the code and decides what is a mistake, Python asks mypy about types, builds them and shows the
+messages:
+
+- **Choice of the answer.** `hooks.rs` tells once for each name which function of Python answers mypy.
+- **Variables.** `reader.rs` reads a file and finds which name stands for which variable and what it holds at each line.
+  `opened.rs` finds the assignments whose first value tells mypy too little.
+- **Calls.** `calls.rs` checks a whole domain or dict in one call. Where a type decides, it gives the place of the
+  expression, and Python finds it in the tree of mypy (`nodes.py`) and compares the types.
+
+A call into Rust costs time, so there are few of them and each does much; Python remembers the small answers that repeat.
+What changes the tree of mypy or its classes stays in Python: Rust cannot do it.
+
+mypy counts columns in its own way on lines with letters of several bytes, `lines.rs` repeats that. If a new mypy counts
+in another way, the test with Ukrainian letters in `tests/modules` fails.
+
 ## Why there is a command `om-mypy`
 
 mypy looks modules up in directories before it loads plugins. To Odoo every module is `odoo.addons.<name>` wherever it

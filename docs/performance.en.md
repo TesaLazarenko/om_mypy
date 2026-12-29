@@ -133,6 +133,35 @@ with the tables above. Medians: 5 runs for 12 own and 3 for the others; on one c
 - The messages are the same on all three sets. So are all 3.6 million answers of the core about models, fields and data
   files of all modules of Odoo 17–20.
 
+## The rules moved to Rust
+
+Measurements of 2026-12-29: the plugin before (commit `a737f20`) and after the analysis of code, the checks of calls and the
+rules of types moved from Python to Rust. A separate series, the variants took turns. Medians of 3 runs, for the first runs
+and changes of 36 standard of 2.
+
+| Set | Scenario | before | after |
+|---|---|---|---|
+| 12 власних | first run, s | 7.01 | 6.67 |
+| | after a change, s | 1.15 | 1.17 |
+| | after a change on one core, processor time, s | 2.09 | 2.07 |
+| | memory of the first run, MB | 368 | 366 |
+| | calls into Rust after a change | 1715 | 2365 |
+| `sale_stock` | first run, s | 16.34 | 15.66 |
+| | after a change, s | 1.59 | 1.56 |
+| | after a change on one core, processor time, s | 2.42 | 2.38 |
+| | memory of the first run, MB | 498 | 502 |
+| 36 стандартних | first run, s | 48.35 | 45.05 |
+| | after a change, s | 4.19 | 4.14 |
+| | after a change on one core, processor time, s | 7.20 | 7.19 |
+| | memory of the first run, MB | 999 | 1006 |
+| | calls into Rust after a change | 17695 | 6361 |
+
+- The first run is 4–7 % faster. After a change the difference is within the noise: there the time goes to reading Odoo and
+  to mypy itself.
+- On 12 own there are more calls than before, because Rust now also chooses the function for each name, once for each.
+  The whole choice takes about 2 ms.
+- The messages are the same on these sets and on 28 thousand more files of the standard modules of Odoo 18–20.
+
 ## How to read the comparison with Python
 
 - **They do not check the same.** The number of errors: 12 own – 103 against 105, `sale_stock` – 11 against 22,
