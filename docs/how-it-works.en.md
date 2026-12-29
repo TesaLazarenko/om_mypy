@@ -91,6 +91,13 @@ with the fields of its model; a view that inherits another one also with the fie
 tell about such files, so the plugin prints these messages itself, with regard to the settings of mypy, and the command
 adds them to the count in the last line.
 
+**`False` in place of a value.** After `partner = False` a variable of a method may get a record, and one with a record may
+get `False`: in Odoo that is a missing value. When something other than a flag is ever put into the variable, the plugin
+reads such a `False` as `Any`. If `False` comes first, the variable stays `Any` and its uses are not checked. In functions
+outside of classes mypy asks plugins nothing, so there an annotation helps. `partner if … else False` is a record or `False`,
+so after `if partner:` a mistake in the name of a field is found. The same goes for `… or False`, and a dict that starts
+with `False` in all its values (`dict.fromkeys(ids, False)`) may get anything. Variables with an annotation stay as written.
+
 **What is missing.** mypy asks about a name that the classes lack through `__getattr__`. The plugin reports a mistake only
 when `om_struct` is sure that there is no such name. The models that inherit an abstract model may have the name: then
 the plugin says nothing.
@@ -139,7 +146,7 @@ all functions and decorators (`http.route`, `ormcache`, `users`) as annotated wi
 | code of server actions and expressions of templates in XML | the types of their variables are not in the sources |
 | fields `x_…` and methods replaced at run time | the sources do not have them |
 | attributes made with `setattr` | the name is known only at run time |
-| values that change their type: `total = False`, then `total = 5` | mypy decides that; an annotation helps |
+| values that change their type: `total = ""`, then `total = 5` | mypy decides that; an annotation helps |
 | names in a variable that is assigned several times or whose keys are removed through a variable | only running code shows what it holds in the call |
 | values of a list that holds different things, and of such a dict when it changes later | they share only the type `object`, with which nothing can be done, so the plugin reads them as `Any` |
 | the global `env` in scripts for `odoo shell` | the file does not define it; `# type: ignore` helps |

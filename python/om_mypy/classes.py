@@ -21,18 +21,25 @@ from mypy.nodes import (
     AssignmentStmt,
     Block,
     CallExpr,
+    CastExpr,
     ClassDef,
+    ComparisonExpr,
+    ConditionalExpr,
     Context,
     Decorator,
+    DictExpr,
+    DictionaryComprehension,
     Expression,
     FuncDef,
     ImportFrom,
+    IndexExpr,
     ListExpr,
     Lvalue,
     MemberExpr,
     MypyFile,
     NameExpr,
     Node,
+    OpExpr,
     RefExpr,
     Statement,
     StrExpr,
@@ -42,6 +49,7 @@ from mypy.nodes import (
     TupleExpr,
     TypeInfo,
     TypeVarExpr,
+    UnaryExpr,
     Var,
 )
 from mypy.plugin import AnalyzeTypeContext, ClassDefContext, SemanticAnalyzerPluginInterface
@@ -53,6 +61,7 @@ from mypy.types import (
     AnyType,
     CallableType,
     Instance,
+    LiteralType,
     NoneType,
     Type,
     TypeList,
@@ -61,7 +70,7 @@ from mypy.types import (
 )
 
 from om_mypy.types import BASES, Types, add_fields, add_variable, any_type, merge
-from om_mypy.written import replace, statements
+from om_mypy.written import assigned, replace, statements
 
 # A method of texts that nobody calls by its name.
 
@@ -213,7 +222,9 @@ def set_members(types: Types, ctx: ClassDefContext) -> None:
     api = ctx.api
     assert isinstance(api, SemanticAnalyzer)
     open_parents(types, api, ctx.cls)
+    keep_false(api, ctx.cls)
     open_domains(ctx.cls)
+    open_empty(ctx.api, ctx.cls)
     unknown = declare_assigned(ctx.cls)
     if api.errors.file in api.errors.ignored_files:
         return
@@ -355,6 +366,105 @@ def open_domains(cls: ClassDef) -> None:
                 one.type = one.unanalyzed_type = any_type()
 
 
+def open_empty(api: SemanticAnalyzerPluginInterface, cls: ClassDef) -> None:
+    """Lets `False` stand for a missing value: after `partner = False` a variable may get a record,
+    and one with a record may lose it. mypy would take the first value for the type of all."""
+    for function in functions(cls):
+        found = list(assigned(function.body))
+        declared = {one.target.name for one in found if one.is_declared}
+        filled = {one.target.name for one in found if one.value is None or not _is_flag(one.value)}
+        items = _filled_dicts(function)
+        for one in found:
+            name, value = one.target.name, one.value
+            if value is None or name in declared:
+                continue
+            if name in filled and _is_false(value):
+                one.put(_cast(value, any_type()))
+            elif name in items:
+                one.put(_open_items(api, value))
+
+
+def _filled_dicts(function: FuncDef) -> set[str]:
+    """The variables with dicts that get something else than flags: `result[key] = record`."""
+    return {
+        target.base.name
+        for statement in _assignments(function.body)
+        for target in statement.lvalues
+        if isinstance(target, IndexExpr)
+        and isinstance(target.base, NameExpr)
+        and not _is_flag(statement.rvalue)
+    }
+
+
+def _open_items(api: SemanticAnalyzerPluginInterface, value: Expression) -> Expression:
+    """Opens the values of a dict that starts with nothing but flags."""
+    if isinstance(value, DictExpr) and all(_is_flag(one) for _, one in value.items):
+        value.items = [
+            (key, _cast(one, any_type()) if _is_false(one) else one) for key, one in value.items
+        ]
+    elif isinstance(value, DictionaryComprehension) and _is_false(value.value):
+        value.value = _cast(value.value, any_type())
+    elif (
+        isinstance(value, CallExpr)
+        and isinstance(value.callee, MemberExpr)
+        and value.callee.name == "fromkeys"
+        and _is_false(value.args[-1])
+    ):
+        return _cast(value, api.named_type("builtins.dict", [any_type(), any_type()]))
+    return value
+
+
+def keep_false(api: SemanticAnalyzerPluginInterface, cls: ClassDef) -> None:
+    """Makes `partner if … else False` a record or `False`. mypy would widen `False` to `bool`, and
+    `if partner:` would leave `True` there. A variable that had a value before keeps its type."""
+    false = LiteralType(False, api.named_type("builtins.bool"))
+    for function in functions(cls):
+        set_before = set()
+        for one in assigned(function.body):
+            if one.value:
+                _keep(one.value, any_type() if one.target.name in set_before else false)
+            set_before.add(one.target.name)
+        for statement in _assignments(function.body):
+            if isinstance(statement.lvalues[0], (IndexExpr, MemberExpr)):
+                _keep(statement.rvalue, false)
+
+
+def _keep(value: Expression, false: Type) -> None:
+    """Gives a type to the `False` that a condition or `or` may end with."""
+    if _is_flag(value):
+        return
+    if isinstance(value, ConditionalExpr):
+        value.if_expr, value.else_expr = (
+            _cast(one, false) if _is_false(one) else one for one in (value.if_expr, value.else_expr)
+        )
+        _keep(value.if_expr, false)
+        _keep(value.else_expr, false)
+    elif isinstance(value, OpExpr) and value.op == "or" and _is_false(value.right):
+        value.right = _cast(value.right, false)
+
+
+def _cast(value: Expression, kind: Type) -> CastExpr:
+    cast = CastExpr(value, kind)
+    cast.set_line(value)
+    return cast
+
+
+def _is_false(value: Expression) -> bool:
+    return isinstance(value, NameExpr) and value.name == "False"
+
+
+def _is_flag(value: Expression) -> bool:
+    """Whether the expression can give nothing but `True` and `False`."""
+    if isinstance(value, OpExpr):
+        return value.op in ("and", "or") and _is_flag(value.left) and _is_flag(value.right)
+    if isinstance(value, ConditionalExpr):
+        return _is_flag(value.if_expr) and _is_flag(value.else_expr)
+    if isinstance(value, UnaryExpr):
+        return value.op == "not"
+    is_name = isinstance(value, NameExpr) and value.name in ("True", "False")
+    return is_name or isinstance(value, ComparisonExpr)
+
+
 def _domains(function: FuncDef) -> dict[str, AssignmentStmt]:
     """The variables that ever get a domain, each with its first assignment."""
     parameters = {argument.variable.name for argument in function.arguments}
@@ -407,7 +517,9 @@ def prepare(types: Types, ctx: ClassDefContext) -> None:
     _join_controllers(types, ctx)
     assert isinstance(ctx.api, SemanticAnalyzer)
     open_parents(types, ctx.api, ctx.cls)
+    keep_false(ctx.api, ctx.cls)
     open_domains(ctx.cls)
+    open_empty(ctx.api, ctx.cls)
     for statement in ctx.cls.defs.body:
         if isinstance(statement, AssignmentStmt):
             if statement.type is None and is_empty(statement.rvalue):
