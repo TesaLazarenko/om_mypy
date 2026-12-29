@@ -123,22 +123,23 @@ git. Не додавайте її і в `mypy_path`: плагіну вона н�
 
 ### Власні налаштування mypy
 
-Без них `om-mypy` вмикає `check_untyped_defs` та `ignore_missing_imports`. Якщо в проєкті є `mypy.ini` або розділ
-`[tool.mypy]`, діють вони, тож додайте туди плагін. Налаштування шукаються від поточної теки вгору до теки з
-`[tool.om_mypy]`.
+Без них `om-mypy` вмикає `check_untyped_defs`, `ignore_missing_imports` та `allow_redefinition`. Якщо в проєкті є
+`mypy.ini` або розділ `[tool.mypy]`, діють вони, тож додайте туди плагін. Налаштування шукаються від поточної теки вгору
+до теки з `[tool.om_mypy]`.
 
 ```toml
 [tool.mypy]
 plugins = ["om_mypy.plugin"]
 check_untyped_defs = true
 ignore_missing_imports = true
+allow_redefinition = true
 ```
 
 Без `check_untyped_defs` mypy пропускає методи без анотацій, а таких в Odoo більшість.
 
-Якщо змінна в коді часто міняє тип (`orders = orders.read(["name"])`), увімкніть `allow_redefinition = true` або
-запустіть `om-mypy sale_note -- --allow-redefinition`. Інакше mypy вважає помилкою і саме присвоєння, і те, що йде за
-ним. На 20 стандартних модулях Odoo 19 з цією опцією повідомлень менше на 17 %.
+З `allow_redefinition` змінна може міняти тип (`orders = orders.read(["name"])`), як це часто буває в Odoo. Без нього
+mypy вважає помилкою і саме присвоєння, і те, що йде за ним. На 36 стандартних модулях Odoo 18 з цією опцією
+повідомлень менше на 17 %.
 
 ### Анотації
 

@@ -79,6 +79,8 @@ struct State {
     fields: Option<Arc<BTreeSet<String>>>,
     /// The modules with a dependency that is not here.
     partial: Option<Arc<HashSet<String>>>,
+    /// The selections that modules may add keys to.
+    selections: Option<Arc<Selections>>,
     /// The search views of all modules.
     searches: Option<Arc<Searches>>,
     /// The records of data files, by module.
@@ -101,6 +103,9 @@ struct Provided {
     /// Abstract models that something unreadable takes in: it may give them any name.
     vague: BTreeSet<String>,
 }
+
+/// The models that have a selection with the name.
+type Selections = FxHashMap<String, BTreeSet<String>>;
 
 /// Who gives a name to abstract models.
 #[derive(Default)]
@@ -146,6 +151,7 @@ impl State {
             parameters: None,
             fields: None,
             partial: None,
+            selections: None,
             searches: None,
             data: HashMap::new(),
             makers: HashMap::new(),
@@ -277,13 +283,64 @@ impl Core {
             .filter_map(|name| whole.model(name).found());
         let owners = models.flat_map(|model| model.declared_by());
         let owners = owners.map(|owner| owner.name().to_owned());
+        let givers = source
+            .asked
+            .iter()
+            .filter_map(|name| self.first_writer(name));
         let named = source.asked.iter().chain(&source.optional);
         named
             .chain(&source.modules)
             .cloned()
             .chain(owners)
+            .chain(givers)
             .filter(|name| !name.is_empty())
             .collect()
+    }
+
+    /// The module without which no model has the name: the others that write it depend on this one.
+    fn first_writer(&self, name: &str) -> Option<String> {
+        let snapshot = self.snapshot();
+        let is_writer = |module: &ModuleRef<'_>| {
+            let mut classes = module.definitions();
+            classes.any(|class| class.member(name).is_some())
+        };
+        let writers = snapshot.modules().filter(is_writer);
+        let writers: Vec<_> = writers.map(|module| module.name()).collect();
+        let is_first = |module: &&&str| writers.iter().all(|other| self.sees(other, module));
+        writers.iter().find(is_first).map(|name| (*name).to_owned())
+    }
+
+    /// The selections that modules may add keys to: the models by the name of the field.
+    fn selections(&self) -> Arc<Selections> {
+        if let Some(known) = &lock(&self.state).selections {
+            return Arc::clone(known);
+        }
+        let snapshot = self.snapshot();
+        let mut found = Selections::default();
+        for class in snapshot.modules().flat_map(|module| module.definitions()) {
+            let Some(model) = model_name(&class).filter(|_| class.inherit().is_some()) else {
+                continue;
+            };
+            for member in class.members() {
+                if matches!(member.content(), MemberContent::Field(field) if field.kind() == "selection")
+                {
+                    let models = found.entry(member.name().to_owned()).or_default();
+                    models.insert(model.to_owned());
+                }
+            }
+        }
+        Arc::clone(lock(&self.state).selections.insert(Arc::new(found)))
+    }
+
+    /// The keys that a selection has when all modules are installed.
+    pub(crate) fn other_keys(&self, model: &str, field: &str) -> Vec<String> {
+        let whole = self.whole_view();
+        let model = whole.model(model).found();
+        let field = model.and_then(|model| model.field(field).found());
+        let version = whole.snapshot().version();
+        field
+            .and_then(|field| FieldType::new(&field, version).keys)
+            .unwrap_or_default()
     }
 
     /// Whether the field is the link of `_inherits` that no class declares: Odoo 17 and 18 add it.
@@ -335,8 +392,10 @@ impl Core {
         let provided = self.provided();
         let test_models = self.test_models();
         let whole = self.whole_view();
+        let selections = self.selections();
         let is_known = |word: &str| {
             provided.names.contains_key(word)
+                || selections.contains_key(word)
                 || test_models.contains(word)
                 || whole.model(word).found().is_some()
         };
@@ -391,6 +450,9 @@ impl Core {
         let known: BTreeSet<_> = known.collect();
         let nothing = BTreeSet::new();
         for word in known {
+            for model in selections.get(word).into_iter().flatten() {
+                (model, self.other_keys(model, word)).hash(hasher);
+            }
             let mixins = provided.mixins(word).unwrap_or(&nothing);
             let model = whole.model(word).found();
             let is_in_tests = test_models.contains(word);
@@ -1496,7 +1558,13 @@ impl Core {
         let source = self.source(path);
         let name = &spot.2;
         let texts = source.keys.get(&spot).into_iter().flatten();
+        let others = if source.compared.contains(&spot) {
+            self.other_keys(model, name)
+        } else {
+            Vec::new()
+        };
         texts
+            .filter(|key| !others.contains(key))
             .filter_map(|key| self.key_error(module, model, name, key))
             .collect()
     }

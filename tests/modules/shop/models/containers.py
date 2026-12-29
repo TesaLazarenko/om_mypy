@@ -14,6 +14,10 @@ def nested() -> Nested:
     return []
 
 
+def zeros() -> dict[str, float]:
+    return {"amount": 0.0}
+
+
 class Item(models.Model):
     _inherit = "shop.item"
 
@@ -69,6 +73,26 @@ class Item(models.Model):
     def _of_itself(self):
         found = defaultdict(lambda: nested())
         return found
+
+    def _sums(self):
+        totals = defaultdict(float)
+        # > collections.defaultdict[Any, float]
+        reveal_type(totals)
+        counts = defaultdict(int)
+        # > collections.defaultdict[Any, Any]
+        reveal_type(counts)
+        amounts = defaultdict(zeros)
+        # > collections.defaultdict[Any, dict[str, float]]
+        reveal_type(amounts)
+        ordered = defaultdict(OrderedSet)
+        nested = defaultdict(dict)
+        nested[self.partner_id][self.name] = self
+        records = defaultdict(self.browse)
+        for item in self:
+            totals[item.partner_id] += item.price
+            ordered[item.partner_id].add(item.id)
+            records[item.partner_id] |= item
+        return totals, ordered, nested, records
 
     def _ordered(self):
         found = OrderedSet()

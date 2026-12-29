@@ -124,22 +124,23 @@ of git. Do not add it to `mypy_path`: the plugin does not need it.
 
 ### Your own settings of mypy
 
-Without them `om-mypy` switches on `check_untyped_defs` and `ignore_missing_imports`. If the project has a `mypy.ini` or
-a section `[tool.mypy]`, those are used, so add the plugin there. They are looked for from the current directory up to the
-one with `[tool.om_mypy]`.
+Without them `om-mypy` switches on `check_untyped_defs`, `ignore_missing_imports` and `allow_redefinition`. If the project
+has a `mypy.ini` or a section `[tool.mypy]`, those are used, so add the plugin there. They are looked for from the current
+directory up to the one with `[tool.om_mypy]`.
 
 ```toml
 [tool.mypy]
 plugins = ["om_mypy.plugin"]
 check_untyped_defs = true
 ignore_missing_imports = true
+allow_redefinition = true
 ```
 
 Without `check_untyped_defs` mypy skips methods that have no annotations, and most methods in Odoo have none.
 
-If variables in your code often change their type (`orders = orders.read(["name"])`), set `allow_redefinition = true` or
-run `om-mypy sale_note -- --allow-redefinition`. Otherwise mypy takes for a mistake both the assignment and what follows
-it. On 20 standard modules of Odoo 19 this option gives 17 % fewer messages.
+With `allow_redefinition` a variable may change its type (`orders = orders.read(["name"])`), as it often does in Odoo.
+Without it mypy takes for a mistake both the assignment and what follows it. On 36 standard modules of Odoo 18 there are
+17 % fewer messages with this option.
 
 ### Annotations
 

@@ -58,6 +58,5 @@ class Item(models.Model):
 
     def _twice(self):
         found = self.search([], limit=1)
-        # ! Incompatible types in assignment (expression has type "int", variable has type "Item")  [assignment]
         found = found.id
         self.search([("id", "=", found)])

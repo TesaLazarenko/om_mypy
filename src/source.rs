@@ -24,6 +24,8 @@ pub(crate) struct Source {
     /// The texts that attributes are set to or compared with: `order.state = "draft"`,
     /// `order.state in ("draft", "sent")`.
     pub(crate) keys: HashMap<Spot, Vec<String>>,
+    /// The attributes that are only compared with texts.
+    pub(crate) compared: HashSet<Spot>,
     /// Where the file reads what only the id of a new record has: `record.id.origin`.
     pub(crate) new_ids: HashSet<Spot>,
     /// Where a key leaves the variable of a dict, and the key: `vals.pop("name")`.
@@ -193,6 +195,14 @@ impl Reader {
         }
     }
 
+    fn compare_keys(&mut self, field: &Expr, keys: &Expr) {
+        if let Expr::Attribute(attribute) = field {
+            let spot = self.spot(attribute.range.start(), attribute.attr.as_str());
+            self.found.compared.insert(spot);
+        }
+        self.add_keys(field, keys);
+    }
+
     /// Remembers the texts of `keys` for `field` when it is an attribute.
     fn add_keys(&mut self, field: &Expr, keys: &Expr) {
         let Expr::Attribute(attribute) = field else {
@@ -289,11 +299,11 @@ impl Reader {
                     if !holds_values(right) {
                         self.ask(left);
                     }
-                    self.add_keys(left, right);
+                    self.compare_keys(left, right);
                 }
                 CmpOp::Eq | CmpOp::NotEq => {
-                    self.add_keys(left, right);
-                    self.add_keys(right, left);
+                    self.compare_keys(left, right);
+                    self.compare_keys(right, left);
                 }
                 _ => {}
             }

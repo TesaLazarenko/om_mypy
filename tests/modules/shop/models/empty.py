@@ -23,7 +23,7 @@ class Item(models.Model):
         partner = self.partner_id
         if not partner.name:
             partner = False
-        # > base:res.partner
+        # > base:res.partner | Any
         reveal_type(partner)
         return partner
 
@@ -44,7 +44,6 @@ class Item(models.Model):
         partner, count = False, 0
         for item in self:
             partner = item.partner_id
-        # ! Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]
         count = "x"
         return partner and partner.name, count
 
@@ -91,6 +90,7 @@ class Item(models.Model):
 
     def _other_types(self):
         name = "x"
-        # ! Incompatible types in assignment (expression has type "int", variable has type "str")  [assignment]
         name = 5
+        # > int
+        reveal_type(name)
         return name

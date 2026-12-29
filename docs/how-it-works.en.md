@@ -72,6 +72,17 @@ several values: mypy knows the type of the first one only.
 **Functions in fields.** In `default=lambda self: …`, `domain=lambda self: …` and `selection=lambda self: …` `self` is a
 record of the model that declares the field, so the body of the function is checked like a method.
 
+**Keys of `selection`.** A module outside of the dependencies may add a key, so in a comparison and in a domain only a key
+that no module adds is a mistake. Such a key cannot be written: in `create`, `write`, `default` and an assignment only the
+dependencies count.
+
+**Questions about a name.** If a file asks `hasattr(partner, "check_vat")`, `"check_vat" in partner._fields` or
+`"x.model" in self.env`, the plugin also says nothing about other names of the module without which there would be no such
+name.
+
+**Fields with an annotation.** `country_id: Country = fields.Many2one(…)` reads as `Country`, and it takes all that the field
+takes: `False`, `None`, an id or records.
+
 **Rows of `read`.** `read` and `search_read` give ordinary dicts, but the plugin remembers the fields in the list:
 `row["name"]` has the type of the field, and a key that was not read is a mistake. A many2one reads as
 `tuple[int, str] | Any`: it may be empty, but code mostly knows that it is not. Keys that the file itself writes are not
@@ -100,8 +111,9 @@ with `False` in all its values (`dict.fromkeys(ids, False)`) may get anything. V
 
 **Empty containers.** mypy asks for an annotation of `defaultdict(lambda: self.env["res.partner"])` and `OrderedSet()`,
 because it does not know the keys. The plugin reads such keys as `Any` and keeps what is known: the values of that
-`defaultdict` are partners, and their fields are checked. `lambda: 0`, `lambda: False` and `lambda: None` only begin the
-values, so those may be anything. With `--strict` mypy asks for the annotation as usual.
+`defaultdict` are partners, and their fields are checked. The same goes for `defaultdict(float)` and
+`defaultdict(OrderedSet)`. `lambda: 0`, `lambda: False`, `lambda: None` and `int` only begin the values, so those may be
+anything. With `--strict` mypy asks for the annotation as usual.
 
 **What is missing.** mypy asks about a name that the classes lack through `__getattr__`. The plugin reports a mistake only
 when `om_struct` is sure that there is no such name. The models that inherit an abstract model may have the name: then
@@ -151,7 +163,9 @@ all functions and decorators (`http.route`, `ormcache`, `users`) as annotated wi
 | code of server actions and expressions of templates in XML | the types of their variables are not in the sources |
 | fields `x_…` and methods replaced at run time | the sources do not have them |
 | attributes made with `setattr` | the name is known only at run time |
-| values that change their type: `total = ""`, then `total = 5` | mypy decides that; an annotation helps |
+| values that change their type without `allow_redefinition`: `total = ""`, then `total = 5` | mypy decides that; this option or an annotation helps |
+| types of single keys in `defaultdict(lambda: {"lines": records})` | mypy gives all values of a dict one type |
+| a number that is a text in a variable for a field with numbers: `{"sequence": str(i)}` | Odoo converts it, but the plugin sees only `str` and reports it |
 | names in a variable that is assigned several times or whose keys are removed through a variable | only running code shows what it holds in the call |
 | values of a list that holds different things, and of such a dict when it changes later | they share only the type `object`, with which nothing can be done, so the plugin reads them as `Any` |
 | the global `env` in scripts for `odoo shell` | the file does not define it; `# type: ignore` helps |

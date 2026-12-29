@@ -94,7 +94,8 @@ impl Place<'_> {
                     found.extend(self.check(comodel, terms));
                 }
                 if let Some(keys) = &kind.keys {
-                    found.extend(wrong_keys(path, keys, operator, value));
+                    let others = self.core.other_keys(field.model().name(), field.name());
+                    found.extend(wrong_keys(path, (keys, &others), operator, value));
                 }
                 if self.is_search {
                     found.extend(self.not_searchable(model, path));
@@ -152,13 +153,20 @@ fn wrong_operator(version: Version, operator: &str) -> Option<String> {
     Some(format!("Unknown operator \"{operator}\" in a domain{hint}"))
 }
 
-fn wrong_keys(field: &str, keys: &[String], operator: &str, value: &Value) -> Option<String> {
+/// `others` are the keys that modules outside of the dependencies add: a domain may name them, as
+/// it finds nothing until such a module is installed.
+fn wrong_keys(
+    field: &str,
+    (keys, others): (&[String], &[String]),
+    operator: &str,
+    value: &Value,
+) -> Option<String> {
     let values = match (operator, value) {
         ("=" | "!=" | "=?" | "==" | "<>", Value::Str(_)) => std::slice::from_ref(value),
         ("=" | "!=" | "in" | "not in", Value::List(items) | Value::Tuple(items)) => &items[..],
         _ => return None,
     };
-    let known = |value: &str| keys.iter().any(|key| key == value);
+    let known = |value: &str| keys.iter().chain(others).any(|key| key == value);
     let wrong = values
         .iter()
         .filter_map(Value::as_str)

@@ -15,3 +15,8 @@ class Partner(models.Model):
     _inherit = "res.partner"
 
     far_note = fields.Char()
+    far_code = fields.Char()
+    type = fields.Selection(selection_add=[("far", "Far")])
+
+    def far_check(self):
+        return bool(self.far_code)

@@ -71,6 +71,8 @@ from om_mypy.types import BASES, Types, any_type, flatten
 
 DATE = "datetime.date"
 DEFAULT_DICT = "collections.defaultdict"
+STARTS = ("builtins.bool", "builtins.int")
+LEARNED = ("builtins.list", "builtins.set")
 VALUES = frozenset({"copy", "copy_data", "create", "new", "update", "write"})
 DOMAINS = frozenset(
     {
@@ -246,10 +248,12 @@ def container(ctx: FunctionContext) -> Type:
     factory = ctx.args[0][0] if ctx.args and ctx.args[0] else None
     value = get_proper_type(made.args[1])
     # mypy itself learns the keys of `defaultdict(list)` from what the function does next.
-    is_learned = isinstance(value, Instance) and len(value.args) < 2
-    if isinstance(factory, RefExpr) and is_learned:
+    is_learned = isinstance(value, Instance) and value.type.fullname in LEARNED
+    is_unknown = isinstance(value, Instance) and opened.args[1] != value
+    if isinstance(factory, RefExpr) and is_learned and is_unknown:
         return made
-    return _with_open_start(opened) if isinstance(factory, LambdaExpr) else opened
+    is_zero = isinstance(factory, RefExpr) and factory.fullname in STARTS
+    return _with_open_start(opened) if isinstance(factory, LambdaExpr) or is_zero else opened
 
 
 def _of_anything(kind: Type) -> Type:
@@ -269,7 +273,7 @@ def _with_open_start(kind: Type) -> Type:
         return any_type()
     if not isinstance(kind, Instance):
         return kind
-    if kind.type.fullname in ("builtins.bool", "builtins.int"):
+    if kind.type.fullname in STARTS:
         return any_type()
     return kind.copy_modified(args=[*kind.args[:-1], *map(_with_open_start, kind.args[-1:])])
 
@@ -517,10 +521,10 @@ def attribute(types: Types, owner: str, name: str, ctx: AttributeContext) -> Typ
     own = own_classes(receiver.type, name, place.receiver(receiver))
     node = symbol.node
     is_open = isinstance(node, Var) and isinstance(get_proper_type(node.type), AnyType)
-    if not is_open and owner not in BASES:
-        return types.lift(place.file, default, own)
     module = place.module or types.viewer(receiver.type.module_name)
     field = types.core.field(module, model, name)
+    if not is_open and owner not in BASES and not (field and ctx.is_lvalue):
+        return types.lift(place.file, default, own)
     if field is None:
         return default if ctx.is_lvalue else place.receiver(default)
     if field.keys is not None and place.module and ctx.context.column >= 0:
@@ -529,7 +533,10 @@ def attribute(types: Types, owner: str, name: str, ctx: AttributeContext) -> Typ
             place.fail("odoo-value", error, ctx.context)
     if not ctx.is_lvalue:
         return types.value(place.file, field)
-    return _assignable(place, field, name, ctx.context)
+    taken = _assignable(place, field, name, ctx.context)
+    if is_open or not isinstance(get_proper_type(taken), AnyType):
+        return taken
+    return default  # Only the annotation tells what a field of any data holds.
 
 
 def _assignable(place: Place, field: FieldType, name: str, at: Context) -> Type:
@@ -894,7 +901,8 @@ def _check_order(place: Place, model: str, expression: Expression) -> None:
 
 def _check_path(place: Place, model: str, path: str, expression: Context) -> None:
     _, error = place.types.core.path(place.module, model, path)
-    if error and not place.types.core.is_asked(place.api.path, path):
+    core, file = place.types.core, place.api.path
+    if error and not any(core.is_asked(file, name) for name in path.split(".")):
         place.fail("odoo-field", error, expression)
 
 

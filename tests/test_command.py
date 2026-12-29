@@ -118,6 +118,16 @@ def change_far_field(project: Project) -> None:
     project.edit("shop_far/models/far.py", "far_note", "far_text")
 
 
+def change_far_key(project: Project) -> None:
+    """A comparison may name a key that a module outside of the dependencies adds."""
+    project.edit("shop_far/models/far.py", '("far", "Far")', '("fur", "Far")')
+
+
+def change_far_question(project: Project) -> None:
+    """The field that a file asks for no longer comes with the method."""
+    project.edit("shop_far/models/far.py", "    far_code = fields.Char()\n", "")
+
+
 def add_absent_module(project: Project) -> None:
     """The module that a file looks for comes, and has nothing of what the file wants of it."""
     module = project.root / "shop_enterprise"
@@ -167,6 +177,8 @@ CHANGES = [
     lend_record,
     add_far_filter,
     change_far_field,
+    change_far_key,
+    change_far_question,
     add_absent_module,
     remove_module,
 ]
@@ -317,7 +329,7 @@ def test_a_daemon_gives_what_a_clean_run_gives(project: Project) -> None:
 
 def test_one_module_with_an_option_of_mypy(project: Project) -> None:
     output = project.check("shop_far", "--", "--disallow-any-expr")
-    assert output.endswith("(checked 3 source files)\n") or "Success" in output
+    assert output.endswith("(checked 4 source files)\n")
     assert "shop/" not in output.replace("shop_far/", "")
 
 
