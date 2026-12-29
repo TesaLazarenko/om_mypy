@@ -77,8 +77,10 @@ impl Check<'_> {
             order.as_ref().is_none_or(|order| {
                 let mut classes = order.classes.iter().map(om_struct::Definition::get);
                 classes.any(|one| {
-                    one.qualified_name() != class.qualified_name()
-                        && model_name(&one) == Some(parent)
+                    // Two classes of a file may have the same name.
+                    let is_itself = one.qualified_name() == class.qualified_name()
+                        && one.location().line() == class.location().line();
+                    !is_itself && model_name(&one) == Some(parent)
                 })
             })
         };

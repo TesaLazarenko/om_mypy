@@ -952,6 +952,20 @@ fn names<'v>(classes: impl Iterator<Item = DefinitionRef<'v>>) -> Vec<String> {
         .collect()
 }
 
+fn fields_of(class: &DefinitionRef<'_>) -> Vec<String> {
+    let fields = class
+        .members()
+        .filter(|member| matches!(member.content(), MemberContent::Field(_)));
+    fields.map(|field| field.name().to_owned()).collect()
+}
+
+/// The fields that the classes with this name write: a file may have two of them for one model.
+fn written_fields(model: &ModelRef<'_>, class: &str) -> Vec<String> {
+    let classes = model.linearization();
+    let namesakes = classes.filter(|one| one.qualified_name() == class);
+    namesakes.flat_map(|one| fields_of(&one)).collect()
+}
+
 /// The fields that mypy finds in none of the classes.
 fn extra_fields(model: &ModelRef<'_>, classes: &[String]) -> Vec<String> {
     let classes: HashSet<_> = classes.iter().map(String::as_str).collect();
@@ -1144,8 +1158,10 @@ impl Core {
         let model = view.model(model_name(&class)?).found()?;
         let order = model.linearization_after(&class)?;
         let classes = names(order.classes.iter().map(om_struct::Definition::get));
+        let mut extra = extra_fields(&model, &classes);
+        extra.extend(written_fields(&model, class.qualified_name()));
         Some(Records {
-            extra: extra_fields(&model, &classes),
+            extra,
             classes,
             is_whole: true,
         })
@@ -1223,13 +1239,18 @@ impl Core {
     /// The fields that a class writes.
     fn class_fields(&self, class: &str) -> Vec<String> {
         let snapshot = self.snapshot();
-        let Some(class) = snapshot.definition_of(class) else {
+        let Some(found) = snapshot.definition_of(class) else {
             return Vec::new();
         };
-        let fields = class
-            .members()
-            .filter(|one| matches!(one.content(), MemberContent::Field(_)));
-        fields.map(|field| field.name().to_owned()).collect()
+        let mut fields = fields_of(&found);
+        let view = found.module().and_then(|module| self.view(module.name()));
+        let model = model_name(&found);
+        if let Some((view, model)) = view.as_ref().zip(model)
+            && let Some(model) = view.model(model).found()
+        {
+            fields.extend(written_fields(&model, class));
+        }
+        fields
     }
 
     /// Why records surely have no such attribute, unless the file asks whether they have.
