@@ -1,0 +1,18 @@
+# Changes
+
+[Українська](CHANGELOG.md) | **English**
+
+## 0.1.0
+
+The first release.
+
+- Models, fields, methods and the environment of Odoo 17.0, 18.0, 19.0 and 20.0 have types without annotations in your code.
+- The plugin checks names of models, fields and methods in texts, domains, values of fields, XML ids and dependencies of
+  modules.
+- The same names are checked in the XML and CSV files of the manifest.
+- The command `om-mypy` finds the modules and runs mypy, and `om-mypy --stubs` writes the types of models for editors.
+- Ready packages are there for Linux (x86-64 and ARM).
+
+What the plugin does not know and the share of false messages:
+[README](https://github.com/TesaLazarenko/om_mypy/blob/main/README.en.md),
+[quality](https://github.com/TesaLazarenko/om_mypy/blob/main/docs/quality.en.md).

@@ -16,13 +16,17 @@ scripts = { om-mypy = "om_mypy.command:main" }
 classifiers = [
     "Development Status :: 4 - Beta",
     "Framework :: Odoo",
-    "Operating System :: MacOS",
     "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
     "Programming Language :: Rust",
     "Topic :: Software Development :: Quality Assurance",
     "Typing :: Typed",
 ]
+
+[project.urls]
+Repository = "https://github.com/TesaLazarenko/om_mypy"
+Issues = "https://github.com/TesaLazarenko/om_mypy/issues"
+Changes = "https://github.com/TesaLazarenko/om_mypy/blob/main/CHANGELOG.en.md"
 
 [dependency-groups]
 dev = ["mypy", "pylint", "pytest", "ruff"]
