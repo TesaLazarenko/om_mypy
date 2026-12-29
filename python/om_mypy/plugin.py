@@ -10,6 +10,7 @@ from collections.abc import Callable
 from functools import cache, cached_property, partial
 from hashlib import blake2b
 from pathlib import Path
+from typing import Any
 
 from mypy.nodes import Import, ImportAll, ImportFrom, MypyFile
 from mypy.options import Options
@@ -31,21 +32,73 @@ from om_mypy import _native, classes, methods
 from om_mypy._native import Core, stamp
 from om_mypy.config import ConfigError, find
 from om_mypy.remembered import DATA
-from om_mypy.types import BASES, ENVIRONMENTS, Types
+from om_mypy.types import Types
 
 PRI_LOW = 20
-CONVERSIONS = ("from_string", "to_date", "to_datetime", "to_string")
-COMMANDS = ("odoo.fields.Command", "odoo.orm.commands.Command")
-ROUTES = ("odoo.http.route", "odoo.http.routing_map.route")
-# Classes that give attributes by names that only running code knows.
-OPEN = (
-    "odoo.http.HTTPRequest",
-    "odoo.http._facade.HTTPRequest",
-    "odoo.orm.query.TableSQL",
-    "odoo.tools.safe_eval.wrap_module",
-)
-FIELDS = ("odoo.fields", "odoo.orm.fields")
-SELF = ("typing.Self", "typing_extensions.Self")
+
+# The parts that answer questions of mypy, by the names that the core gives them.
+PARTS: dict[str, Callable[..., Any]] = {
+    part.__name__: part
+    for part in (
+        classes.add_attributes,
+        classes.annotation,
+        classes.prepare,
+        classes.self_annotation,
+        classes.set_bases,
+        classes.set_members,
+        methods.assigned,
+        methods.attribute,
+        methods.checked_reference,
+        methods.container,
+        methods.declared,
+        methods.environment_item,
+        methods.environment_records,
+        methods.environment_signature,
+        methods.field_call,
+        methods.mixed,
+        methods.other_attribute,
+        methods.other_result,
+        methods.reference,
+        methods.reference_id,
+        methods.registry_item,
+        methods.result,
+        methods.signature,
+        methods.sql,
+        methods.super_result,
+    )
+}
+# Those that need no types of records.
+PLAIN_PARTS: dict[str, Callable[..., Any]] = {
+    part.__name__: part
+    for part in (
+        classes.base_frozendict,
+        classes.open_base_model,
+        classes.open_class,
+        methods.class_of,
+        methods.command,
+        methods.converted,
+        methods.route,
+    )
+}
+
+
+class Hooks(dict[str, "Callable[..., Any] | None"]):
+    """The parts that answer one kind of question. mypy asks about the same names over and over,
+    so the core chooses once for each."""
+
+    def __init__(self, types: Types, question: str) -> None:
+        super().__init__()
+        self._types = types
+        self._question = question
+
+    def __missing__(self, name: str) -> Callable[..., Any] | None:
+        found = self._types.core.hook(self._question, name)
+        part: Callable[..., Any] | None = None
+        if found:
+            title, known = found
+            part = PLAIN_PARTS.get(title) or partial(PARTS[title], self._types, *known)
+        self[name] = part
+        return part
 
 
 class OdooPlugin(Plugin):
@@ -71,11 +124,22 @@ class OdooPlugin(Plugin):
         # without annotations where they are.
         options.untyped_calls_exclude.append("odoo")
         self.types = Types(self.core, self.lookup_fully_qualified, options)
+        self._annotation = Hooks(self.types, "annotation")
+        self._attribute = Hooks(self.types, "attribute")
+        self._base = Hooks(self.types, "base")
+        self._function = Hooks(self.types, "function")
+        self._function_signature = Hooks(self.types, "function_signature")
+        self._metaclass = Hooks(self.types, "metaclass")
+        self._method = Hooks(self.types, "method")
+        self._method_signature = Hooks(self.types, "method_signature")
+        self._mro = Hooks(self.types, "mro")
         report(options)
 
     def get_additional_deps(self, file: MypyFile) -> list[tuple[int, str, int]]:
         if self.types.is_daemon and self.core.refresh(file.path):
             self.types.forget()
+            for known in (self._attribute, self._method, self._method_signature, self._mro):
+                known.clear()  # Other classes may be of models now.
         module = self.core.module_of(file.fullname)
         if self.types.is_strict and self._is_foreign(file.fullname):
             classes.annotate(self.types, file)
@@ -121,51 +185,21 @@ class OdooPlugin(Plugin):
         return name == "odoo.tools" and self.core.version == "20.0"
 
     def get_type_analyze_hook(self, fullname: str) -> Callable[[AnalyzeTypeContext], Type] | None:
-        module = fullname.rpartition(".")[0]
-        if fullname in SELF and not self.types.is_analyzing:
-            return partial(classes.self_annotation, self.types)
-        if module.startswith(FIELDS) and not self.types.is_analyzing:
-            return partial(classes.annotation, self.types)
-        return None
+        return None if self.types.is_analyzing else self._annotation[fullname]
 
     def get_customize_class_mro_hook(
         self, fullname: str
     ) -> Callable[[ClassDefContext], None] | None:
-        if fullname in OPEN:
-            return classes.open_class
-        if fullname == "odoo.tools.misc.frozendict":
-            return classes.base_frozendict
-        if self.core.attributes(fullname):
-            return partial(classes.add_attributes, self.types)
-        if fullname.startswith("odoo.addons."):
-            if self.types.model_of(fullname) is None:
-                return partial(classes.prepare, self.types)
-            return partial(classes.set_bases, self.types)
-        return None
+        return self._mro[fullname]
 
     def get_metaclass_hook(self, fullname: str) -> Callable[[ClassDefContext], None] | None:
-        if fullname in ("odoo.models.MetaModel", "odoo.orm.models.MetaModel"):
-            return classes.open_base_model
-        return None
+        return self._metaclass[fullname]
 
     def get_base_class_hook(self, fullname: str) -> Callable[[ClassDefContext], None] | None:
-        if fullname.startswith("odoo."):
-            return partial(classes.set_members, self.types)
-        return None
+        return self._base[fullname]
 
     def get_attribute_hook(self, fullname: str) -> Callable[[AttributeContext], Type] | None:
-        if not fullname.startswith("odoo."):
-            return None
-        owner, _, name = fullname.rpartition(".")
-        if kind := self.core.reading(owner, name):
-            return partial(methods.declared, self.types, kind)
-        if owner in ENVIRONMENTS and (model := self.core.environment_model(name)):
-            return partial(methods.environment_records, self.types, model)
-        if owner in BASES and name == "__setattr__":
-            return partial(methods.assigned, self.types)
-        if owner in BASES or self.types.model_of(owner) is not None:
-            return partial(methods.attribute, self.types, owner, name)
-        return partial(methods.other_attribute, self.types)
+        return self._attribute[fullname]
 
     def get_class_attribute_hook(self, fullname: str) -> Callable[[AttributeContext], Type] | None:
         """Lets classes use what `cls.partner = …` declares: to mypy it belongs to instances."""
@@ -179,69 +213,19 @@ class OdooPlugin(Plugin):
     def get_method_signature_hook(
         self, fullname: str
     ) -> Callable[[MethodSigContext], FunctionLike] | None:
-        owner, _, name = fullname.rpartition(".")
-        if name in ("__getitem__", "__contains__", "get") and _is_environment(owner):
-            return partial(methods.environment_signature, self.types)
-        if (name == "ref" and owner in ENVIRONMENTS) or name == "browse_ref":
-            return partial(methods.checked_reference, self.types)
-        if name in methods.SIGNATURES and self._is_model(owner):
-            return partial(methods.signature, self.types, name)
-        return None
+        return self._method_signature[fullname]
 
     def get_function_hook(self, fullname: str) -> Callable[[FunctionContext], Type] | None:
-        if fullname == "odoo.tools.sql.SQL":
-            return partial(methods.sql, self.types)
-        if fullname == "builtins.type":
-            return methods.class_of
-        if fullname == methods.DEFAULT_DICT or fullname.startswith("odoo.tools."):
-            return None if self.types.is_strict else methods.container
-        if "." not in fullname:  # `create of Item`, `"create" of "Item"`: a call of `super()`.
-            return partial(methods.super_result, self.types, fullname.replace('"', "").split()[0])
-        return None
+        return self._function[fullname]
 
     def get_function_signature_hook(
         self, fullname: str
     ) -> Callable[[FunctionSigContext], FunctionLike] | None:
-        if fullname.startswith(FIELDS):
-            return partial(methods.field_call, self.types)
-        return methods.route if fullname in ROUTES else None
+        return self._function_signature[fullname]
 
     def get_method_hook(self, fullname: str) -> Callable[[MethodContext], Type] | None:
-        if fullname in COLLECTIONS:
-            return partial(methods.mixed, self.types)
-        if not fullname.startswith("odoo."):
-            return None
-        owner, _, name = fullname.rpartition(".")
-        if name in ("__getitem__", "get") and owner in ENVIRONMENTS:
-            return partial(methods.environment_item, self.types)
-        if (name == "ref" and owner in ENVIRONMENTS) or name == "browse_ref":
-            return partial(methods.reference, self.types)
-        if name == "ref" and owner.startswith("odoo.tests."):
-            return partial(methods.reference_id, self.types)
-        if name == "__getitem__" and _is_environment(owner):
-            return partial(methods.registry_item, self.types)
-        if name in CONVERSIONS and owner.startswith(FIELDS):
-            return methods.converted
-        if owner in COMMANDS:
-            return methods.command
-        if self._is_model(owner):
-            return partial(methods.result, self.types, name)
-        return partial(methods.other_result, self.types)
+        return self._method[fullname]
 
-    def _is_model(self, owner: str) -> bool:
-        return owner in BASES or (
-            owner.startswith("odoo.addons.") and self.types.model_of(owner) is not None
-        )
-
-
-# Methods that give what a collection holds.
-COLLECTIONS = {
-    *(f"builtins.list.{name}" for name in ("__getitem__", "__iter__", "pop")),
-    *(
-        f"builtins.dict.{name}"
-        for name in ("__getitem__", "get", "items", "pop", "setdefault", "values")
-    ),
-}
 
 # The core that the command has made for its own needs, for the first plugin.
 ready: Core | None = None
@@ -300,10 +284,6 @@ def _uses_odoo(file: MypyFile) -> bool:
         if any(name.partition(".")[0] == "odoo" for name in names):
             return True
     return False
-
-
-def _is_environment(owner: str) -> bool:
-    return owner in ENVIRONMENTS or owner.endswith("registry.Registry")
 
 
 def plugin(version: str) -> type[Plugin]:

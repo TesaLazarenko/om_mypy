@@ -32,6 +32,46 @@ const SAME_RECORDS: &[&str] = &[
     "with_user",
 ];
 
+/// Methods whose parameters Odoo leaves without types or types more narrowly than it takes.
+const OPEN_SIGNATURES: &[&str] = &[
+    "_read_group",
+    "_search",
+    "browse",
+    "copy",
+    "copy_data",
+    "create",
+    "filtered",
+    "filtered_domain",
+    "grouped",
+    "mapped",
+    "new",
+    "read",
+    "read_group",
+    "search",
+    "search_count",
+    "search_fetch",
+    "search_read",
+    "sorted",
+    "update",
+    "write",
+];
+
+pub(crate) fn has_own_signature(method: &str) -> bool {
+    OPEN_SIGNATURES.contains(&method)
+}
+
+/// Whether the class is the one that all models have among their bases.
+pub(crate) fn is_base(class: &str) -> bool {
+    matches!(class, "odoo.models.BaseModel" | "odoo.orm.models.BaseModel")
+}
+
+pub(crate) fn is_environment(class: &str) -> bool {
+    matches!(
+        class,
+        "odoo.api.Environment" | "odoo.orm.environments.Environment"
+    )
+}
+
 /// What a call of a method without a type gives: `records`, `item` or a type.
 pub(crate) fn result_of(method: &str) -> Option<&'static str> {
     Some(match method {
@@ -48,16 +88,13 @@ pub(crate) fn result_of(method: &str) -> Option<&'static str> {
 /// `env.cr` of Odoo 18 has a type without `execute`, the context of Odoo 20 is of a class that mypy
 /// cannot index, and a controller always works with a request that has an environment.
 pub(crate) fn reading(class: &str, attribute: &str) -> Option<&'static str> {
-    let is_environment = matches!(
-        class,
-        "odoo.api.Environment" | "odoo.orm.environments.Environment"
-    );
+    let is_environment = is_environment(class);
     let is_request = matches!(class, "odoo.http.Request" | "odoo.http.requestlib.Request");
     let is_controller = matches!(
         class,
         "odoo.http.Controller" | "odoo.http.routing_map.Controller"
     );
-    let is_record = matches!(class, "odoo.models.BaseModel" | "odoo.orm.models.BaseModel");
+    let is_record = is_base(class);
     Some(match attribute {
         "ids" if is_record => "ids",
         "cr" if is_environment => "Cursor",

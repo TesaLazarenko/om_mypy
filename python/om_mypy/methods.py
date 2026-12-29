@@ -110,7 +110,6 @@ COLUMNS = ("groupby", "grouping_sets", "aggregates", "fields")
 # A column of the old `read_group`: `amount`, `amount:sum`, `total:sum(amount)`.
 OLD_COLUMN = re.compile(r"(\w+)(?::\w+(?:\((\w+)\))?)?")
 LAMBDAS = frozenset({"filtered", "grouped", "mapped", "sorted"})
-SIGNATURES = LAMBDAS | DOMAINS | VALUES | {"browse", "read"}
 # Where calls take a list of fields.
 FIELD_LISTS = {"read": 0, "fetch": 0, "search_read": 1, "search_fetch": 1}
 
@@ -234,11 +233,11 @@ def field_call(types: Types, ctx: FunctionSigContext) -> FunctionLike:
     return default.copy_modified(arg_names=names, arg_types=kinds, arg_kinds=signs)
 
 
-def container(ctx: FunctionContext) -> Type:
+def container(types: Types, ctx: FunctionContext) -> Type:
     """An empty container of anything where mypy would ask for an annotation. What a `defaultdict`
     makes is known: `defaultdict(lambda: self.env["res.partner"])` holds partners."""
     made = get_proper_type(ctx.default_return_type)
-    if not isinstance(made, Instance):
+    if types.is_strict or not isinstance(made, Instance):
         return ctx.default_return_type
     opened = made.copy_modified(args=[_of_anything(one) for one in made.args])
     if opened == made:

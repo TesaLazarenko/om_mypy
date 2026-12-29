@@ -31,6 +31,7 @@ use crate::controllers;
 use crate::data;
 use crate::domain::{Place, wrong_key};
 use crate::field::{self, FieldType};
+use crate::hooks::{self, Hook};
 use crate::layout::{Laid, Stubs, lay_out, unavailable};
 use crate::made::Makers;
 use crate::names::{Walk, hint, no_field, walk};
@@ -1790,16 +1791,9 @@ impl Core {
         orm::result_of(method)
     }
 
-    /// What an attribute of a class of Odoo reads as in place of the declared type.
-    #[staticmethod]
-    fn reading(class: &str, attribute: &str) -> Option<&'static str> {
-        orm::reading(class, attribute)
-    }
-
-    /// The model of the records behind an attribute of the environment.
-    #[staticmethod]
-    fn environment_model(attribute: &str) -> Option<&'static str> {
-        orm::environment_model(attribute)
+    /// Which part of the plugin answers a question of mypy about a full name.
+    fn hook(&self, question: &str, name: &str) -> Option<Hook> {
+        hooks::hook(question, name, |class| self.model_of(class))
     }
 }
 
