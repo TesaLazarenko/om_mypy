@@ -26,6 +26,9 @@ class Choices(models.Model):
     # ! Fields have no parameter "requierd"; did you mean "required"?  [odoo-field]
     text = fields.Char(requierd=True)
 
+    def _given(self):
+        return self.env.context.get("default_read_by_code")
+
     def _open(self):
         return {
             "type": "ir.actions.act_window",

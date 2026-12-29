@@ -50,6 +50,31 @@
                 </field>
                 <!-- ! Unknown XML id "shop.managers"  [odoo-xmlid] -->
                 <field name="day" groups="shop.managers"/>
+                <field name="day" decoration-danger="mood == 'bad'"/>
+                <field name="day" invisible="state in ('draft', 'sold', 'lost')"/>
+                <!-- ! "gone" is not a key of the selection "state" (draft, sold, lost)  [odoo-value] -->
+                <field name="day" invisible="state in ('draft', 'gone')"/>
+                <field name="child_ids" context="{'default_name': code}" options="{'color_field': 'price'}">
+                    <list>
+                        <field name="code" column_invisible="parent.state == 'sold'"/>
+                        <!-- ! Odoo model "shop.item" has no field "stat"; did you mean "state"?  [odoo-field] -->
+                        <field name="code" column_invisible="parent.stat == 'sold'"/>
+                        <!-- ! "gone" is not a key of the selection "state" (draft, sold, lost)  [odoo-value] -->
+                        <field name="code" column_invisible="parent.state == 'gone'"/>
+                    </list>
+                </field>
+                <!-- ! No Odoo model has a field "nmae" for "default_nmae"  [odoo-field] -->
+                <field name="child_ids" context="{'default_nmae': code, 'default_read_by_code': 1}"/>
+                <!-- ! Odoo model "shop.item" has no field "colour"  [odoo-field] -->
+                <field name="tag_ids" options="{'color_field': 'colour'}"/>
+                <field name="tag_ids" domain="[('name', '=', code)]"/>
+                <!-- ! Odoo model "shop.item" has no field "cod"; did you mean "code"?  [odoo-field] -->
+                <field name="tag_ids" domain="[('name', '=', cod)]"/>
+                <t t-if="record.code.raw_value"/>
+                <!-- ! Odoo model "shop.item" has no field "cod"; did you mean "code"?  [odoo-field] -->
+                <t t-if="record.cod.raw_value"/>
+                <!-- ! Odoo model "shop.item" has no field "mod"; did you mean "mood"?  [odoo-field] -->
+                <field name="day" decoration-danger="mod == 'bad'"/>
             </form>
         </field>
     </record>
@@ -60,6 +85,8 @@
             <xpath expr="//field[@name='child_ids']/list" position="inside">
                 <field name="sequence"/>
             </xpath>
+            <!-- ! Odoo model "shop.item" has no field "child_id"; did you mean "child_ids"?  [odoo-field] -->
+            <xpath expr="//field[@name='child_id']" position="after"/>
             <field name="tag_ids" position="after">
                 <field name="mood"/>
                 <!-- ! Odoo model "shop.item" has no field "zzz"  [odoo-field] -->
@@ -79,6 +106,44 @@
                 <filter name="date" context="{'group_by': 'date:month'}"/>
             </search>
         </field>
+    </record>
+    <template id="card">
+        <!-- ! Unknown XML id "shop.managers"  [odoo-xmlid] -->
+        <div groups="base.group_user,shop.managers"/>
+    </template>
+    <record id="item_form_groups" model="ir.ui.view">
+        <field name="model">shop.item</field>
+        <field name="inherit_id" ref="item_form"/>
+        <field name="arch" type="xml">
+            <field name="price" position="attributes">
+                <!-- ! Unknown XML id "shop.managers"  [odoo-xmlid] -->
+                <attribute name="groups">shop.managers</attribute>
+            </field>
+            <field name="price" position="after">
+                <filter name="priced" domain="[('price', '>', 1)]"/>
+                <!-- ! Odoo model "shop.item" has no field "prise"; did you mean "price"?  [odoo-domain] -->
+                <filter name="wrong" domain="[('prise', '>', 1)]"/>
+            </field>
+        </field>
+    </record>
+    <record id="printed" model="ir.actions.report">
+        <field name="name">Item</field>
+        <!-- ! Unknown Odoo model "shop.itme"; did you mean "shop.item"?  [odoo-model] -->
+        <field name="model">shop.itme</field>
+        <!-- ! Unknown XML id "shop.crad"; did you mean "shop.card"?  [odoo-xmlid] -->
+        <field name="report_name">shop.crad</field>
+    </record>
+    <template id="page">
+        <t t-call="shop.card"/>
+        <!-- ! Unknown XML id "shop.crad"; did you mean "shop.card"?  [odoo-xmlid] -->
+        <t t-call="shop.crad"/>
+    </template>
+    <record id="selling" model="ir.actions.server">
+        <field name="name">Sell</field>
+        <field name="model_id" ref="model_shop_item"/>
+        <!-- ! Odoo model "shop.item" has no method "sel"; did you mean "sell"?  [odoo-method] -->
+        <!-- ! Unknown Odoo model "shop.itme"; did you mean "shop.item"?  [odoo-model] -->
+        <field name="code">model.sell() or model.sel() or env['shop.itme']</field>
     </record>
     <menuitem id="root" name="Shop" action="open"/>
     <!-- ! XML id "shop.open" is a record of "ir.actions.act_window", not of "ir.ui.menu"  [odoo-xmlid] -->

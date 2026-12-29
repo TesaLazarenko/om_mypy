@@ -71,6 +71,8 @@ struct State {
     taken_out: Option<Arc<HashMap<String, BTreeSet<String>>>>,
     /// The parameters that fields may have.
     parameters: Option<Arc<BTreeSet<String>>>,
+    /// The names of the fields of all models.
+    fields: Option<Arc<BTreeSet<String>>>,
     /// The records of data files, by module.
     data: HashMap<String, Arc<data::Records>>,
     /// The files that may create other records, by module.
@@ -132,6 +134,7 @@ impl State {
             view_fingerprints: HashMap::new(),
             taken_out: None,
             parameters: None,
+            fields: None,
             data: HashMap::new(),
             makers: HashMap::new(),
             lent: None,
@@ -181,7 +184,7 @@ impl Core {
     }
 
     /// The models of all modules, to tell a missing dependency from a wrong name.
-    fn whole_view(&self) -> View {
+    pub(crate) fn whole_view(&self) -> View {
         let mut state = lock(&self.state);
         if let Some(Some(view)) = state.views.get("") {
             return view.clone();
@@ -468,6 +471,44 @@ impl Core {
         let public = known.iter().map(String::as_str);
         let hint = hint(name, public.filter(|one| !one.starts_with('_')));
         Some(format!("Fields have no parameter \"{name}\"{hint}"))
+    }
+
+    fn all_fields(&self) -> Arc<BTreeSet<String>> {
+        if let Some(known) = &lock(&self.state).fields {
+            return Arc::clone(known);
+        }
+        let whole = self.whole_view();
+        let fields = whole.models().flat_map(|model| model.fields());
+        let found = Arc::new(fields.map(|field| field.name().to_owned()).collect());
+        Arc::clone(lock(&self.state).fields.insert(found))
+    }
+
+    /// Why `default_name` in a context gives no value: no model has such a field.
+    pub(crate) fn default_error(&self, module: &str, name: &str) -> Option<String> {
+        let known = self.all_fields();
+        if known.contains(name) || self.is_in_code(module, &format!("default_{name}")) {
+            return None;
+        }
+        let hint = hint(name, known.iter().map(String::as_str));
+        Some(format!(
+            "No Odoo model has a field \"{name}\" for \"default_{name}\"{hint}"
+        ))
+    }
+
+    /// Whether the code of the module or of what it depends on has the word.
+    fn is_in_code(&self, module: &str, word: &str) -> bool {
+        let Some(view) = self.view(module) else {
+            return true;
+        };
+        let modules: Vec<_> = view.modules().collect();
+        let found = in_parallel(&modules, |module| {
+            let files = python_files(PathBuf::from(module.path()));
+            let mut texts = files
+                .into_iter()
+                .filter_map(|file| fs::read_to_string(file).ok());
+            texts.any(|text| text.contains(word))
+        });
+        found.contains(&true)
     }
 
     /// Whether a method of the model that takes values takes the key out of them.

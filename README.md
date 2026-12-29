@@ -47,7 +47,7 @@ sale_order.py:19: error: Odoo model "res.partner" has no attribute "emial"; did 
 | `odoo-method` | хибна назва методу в `compute`, `inverse`, `search`, `selection`, `group_expand` |
 | `odoo-domain` | умова домену, яка не спрацює: оператор, шлях, поле без пошуку, id запису іншої моделі |
 | `odoo-value` | поле не приймає такого значення, id належить запису іншої моделі, у `Selection` немає такого ключа, а в Odoo – такого `ondelete`, `aggregator` чи функції `_read_group` |
-| `odoo-xmlid` | XML id, якого немає в жодному файлі даних, або запис не тієї моделі: `env.ref`, `has_group`, `groups=`, `_for_xml_id` |
+| `odoo-xmlid` | XML id, якого немає в жодному файлі даних, або запис не тієї моделі: `env.ref`, `has_group`, `groups=`, `_for_xml_id`, `t-call`, `report_name` |
 | `odoo-data` | файл даних, який Odoo не завантажить: зламаний XML або файл із маніфесту, якого немає |
 
 Ті самі назви перевіряються у файлах XML і CSV з маніфесту: моделі, поля й значення записів, `ref`, `eval`, `%(…)d`,

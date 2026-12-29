@@ -47,7 +47,7 @@ sale_order.py:19: error: Odoo model "res.partner" has no attribute "emial"; did 
 | `odoo-method` | a wrong name of a method in `compute`, `inverse`, `search`, `selection`, `group_expand` |
 | `odoo-domain` | a term of a domain that cannot work: the operator, the path, a field without search, the id of a record of another model |
 | `odoo-value` | the field does not take such a value, the id is of a record of another model, a `Selection` has no such key, or Odoo has no such `ondelete`, `aggregator` or function of `_read_group` |
-| `odoo-xmlid` | an XML id that no file of data creates, or a record of another model: `env.ref`, `has_group`, `groups=`, `_for_xml_id` |
+| `odoo-xmlid` | an XML id that no file of data creates, or a record of another model: `env.ref`, `has_group`, `groups=`, `_for_xml_id`, `t-call`, `report_name` |
 | `odoo-data` | a file of data that Odoo cannot load: broken XML, or a file from the manifest that is not there |
 
 The same names are checked in the XML and CSV files that the manifest lists: models, fields and values of records, `ref`,
