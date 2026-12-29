@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+import om_mypy
 from conftest import Project, make_project, newer
 
 ITEM = "shop/models/item.py"
@@ -145,6 +146,28 @@ def test_a_cache_gives_what_a_clean_run_gives(
     after = messages(project.check())
     assert after == messages(project.check("--", "--cache-dir=other"))
     assert after != messages(before)
+
+
+def test_a_cache_of_another_build_of_the_plugin_is_dropped(project: Project) -> None:
+    plugin = project.root / "plugin" / "om_mypy"
+    shutil.copytree(Path(om_mypy.__file__).parent, plugin)
+
+    def check() -> list[str]:
+        command = [sys.executable, "-c", "from om_mypy.command import main; main()"]
+        environment = {**os.environ, "PYTHONPATH": str(plugin.parent)}
+        done = subprocess.run(
+            command, cwd=project.root, env=environment, capture_output=True, text=True, check=False
+        )
+        assert done.stderr == ""
+        return messages(done.stdout)
+
+    first = check()
+    with (plugin / "methods.py").open("a", encoding="utf-8") as file:
+        file.write("\n\ndef attribute(*_: object) -> Type:\n    return any_type()\n")
+    second = check()
+    assert second != first
+    shutil.rmtree(project.root / ".mypy_cache")
+    assert second == check()
 
 
 def test_a_cache_knows_names_in_files_for_browsers(project: Project) -> None:

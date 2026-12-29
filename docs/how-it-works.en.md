@@ -90,6 +90,8 @@ depends on all sources of Odoo.
 The command also leaves the answers that every run asks for in `.mypy_cache/om_mypy/remembered.json`. While no source
 changes, the structure is not read at all.
 
+When the plugin itself changes, mypy drops its whole cache: the version it sees is a digest of all files of the plugin.
+
 `dmypy` works the same way: before a check the plugin reads the sources again if some file is newer than what it knows.
 The daemon does not watch XML and CSV files, so the plugin changes its version when they change, and `dmypy` starts anew.
 The command `om-mypy` does not start the daemon, because `dmypy` does not support `--follow-imports=silent`: it would show

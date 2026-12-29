@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import sys
 from collections.abc import Callable
-from functools import cached_property, partial
+from functools import cache, cached_property, partial
+from hashlib import blake2b
+from pathlib import Path
 
 from mypy.nodes import Import, ImportAll, ImportFrom, MypyFile
 from mypy.options import Options
@@ -25,7 +27,7 @@ from mypy.plugin import (
 from mypy.types import FunctionLike, Type
 
 import om_mypy
-from om_mypy import classes, methods
+from om_mypy import _native, classes, methods
 from om_mypy._native import Core, stamp
 from om_mypy.config import ConfigError, find
 from om_mypy.remembered import DATA
@@ -244,17 +246,26 @@ _began: list[int] = []
 
 
 def __getattr__(name: str) -> str:
-    """The daemon starts anew when the version of a plugin changes; that is how it learns about
-    XML files, which mypy does not watch."""
-    if name != "__version__" or "mypy.dmypy_server" not in sys.modules:
+    """mypy drops its cache when the version of a plugin changes, and the daemon starts anew; that
+    is how it learns about XML files, which mypy does not watch."""
+    if name != "__version__":
         raise AttributeError(name)
+    if "mypy.dmypy_server" not in sys.modules:
+        return _build()
     try:
         config = find()
     except ConfigError:
-        return om_mypy.__version__
+        return _build()
     now = stamp(config.odoo, list(config.addons), [*DATA])
     _began[:] = _began or [now]
-    return om_mypy.__version__ if _began == [now] else f"{om_mypy.__version__}-{now}"
+    return _build() if _began == [now] else f"{_build()}-{now}"
+
+
+@cache
+def _build() -> str:
+    """Differs when any file of the plugin does: mypy itself looks only at this one."""
+    files = [*sorted(Path(__file__).parent.glob("*.py")), Path(_native.__file__)]
+    return blake2b(b"".join(file.read_bytes() for file in files), digest_size=16).hexdigest()
 
 
 def _core() -> Core:
