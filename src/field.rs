@@ -7,7 +7,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::path::Path;
 
-use om_struct::{FieldRef, Value, Version, View};
+use om_struct::{FieldRef, Snapshot, Value, Version, View};
 use pyo3::prelude::*;
 use ruff_python_ast::{Expr, Stmt};
 use ruff_python_parser::parse_module;
@@ -161,8 +161,17 @@ fn keys(field: &FieldRef<'_>) -> Option<Vec<String>> {
     };
     items.iter().map(key).collect()
 }
-/// The names that fields take as parameters: the attributes of their classes and what methods
-/// `_valid_field_parameter` of models let in.
+
+/// The files in which modules write classes of fields.
+pub(crate) fn written_in(snapshot: &Snapshot) -> impl Iterator<Item = String> {
+    let files = snapshot.modules().flat_map(|module| {
+        ["fields.py", "models/fields.py"].map(|file| Path::new(module.path()).join(file))
+    });
+    files.filter_map(|file| fs::read_to_string(file).ok())
+}
+
+/// The names that fields take as parameters: the attributes of their classes, those of modules
+/// too, and what methods `_valid_field_parameter` of models let in.
 pub(crate) fn parameters(odoo: &Path, whole: &View) -> BTreeSet<String> {
     const VALID: &str = "_valid_field_parameter";
     let package = odoo.join("odoo");
@@ -177,21 +186,15 @@ pub(crate) fn parameters(odoo: &Path, whole: &View) -> BTreeSet<String> {
         .iter()
         .filter_map(|file| fs::read_to_string(file).ok())
     {
-        if let Ok(module) = parse_module(&text) {
-            for class in module
-                .syntax()
-                .body
-                .iter()
-                .filter_map(Stmt::as_class_def_stmt)
-            {
-                class.body.iter().for_each(|one| add_names(one, &mut found));
-            }
-        }
+        add_classes(&text, &mut found);
         // Some parameters live only in methods: `attrs.pop("selection_add")`.
         found.extend(quoted_names(&text));
     }
     if found.is_empty() {
         return found;
+    }
+    for text in written_in(whole.snapshot()) {
+        add_classes(&text, &mut found);
     }
     let mut seen = HashSet::new();
     for class in whole.models().flat_map(|model| model.linearization()) {
@@ -203,6 +206,17 @@ pub(crate) fn parameters(odoo: &Path, whole: &View) -> BTreeSet<String> {
         }
     }
     found
+}
+
+/// What the classes of a file take as parameters.
+fn add_classes(text: &str, found: &mut BTreeSet<String>) {
+    let Ok(module) = parse_module(text) else {
+        return;
+    };
+    let classes = module.syntax().body.iter();
+    for class in classes.filter_map(Stmt::as_class_def_stmt) {
+        class.body.iter().for_each(|one| add_names(one, found));
+    }
 }
 
 fn quoted_names(text: &str) -> impl Iterator<Item = String> {

@@ -953,11 +953,8 @@ fn now() -> i64 {
 
 /// The classes that modules put into `odoo.fields`: `fields.Serialized = Serialized`.
 fn field_classes(snapshot: &Snapshot) -> Vec<String> {
-    let files = snapshot.modules().flat_map(|module| {
-        ["fields.py", "models/fields.py"].map(|file| Path::new(module.path()).join(file))
-    });
     let mut found = Vec::new();
-    for text in files.filter_map(|file| fs::read_to_string(file).ok()) {
+    for text in field::written_in(snapshot) {
         for line in text.lines() {
             let parts = line
                 .strip_prefix("fields.")

@@ -26,6 +26,7 @@ from . import (
     new_records,
     old_api,
     optional,
+    packed,
     pointer,
     product,
     read_ids,
