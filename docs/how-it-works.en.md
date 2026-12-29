@@ -60,10 +60,11 @@ others (`_auto = False`, the actions `ir.actions.*`) and methods of abstract mod
 
 **XML ids.** `src/data.rs` reads the files in `data` and `demo` of the manifest of a module when somebody refers to its
 records. So `env.ref("base.main_company")` gives records of `res.company`. With `raise_if_not_found=False` the type has
-`None` only if the module of the record is not among the dependencies. The plugin also knows the records that Odoo itself
-creates: `model_…`, `field_…`, `module_…`, records of parents in `_inherits`. If the data does not have an id, but its
-name is written in quotes in the module of the record or in the module that refers to it, the plugin says nothing: code
-may create the record. A group of a module that is not a dependency is no mistake: for Odoo nobody is in it.
+`None` only if the module of the record is not among the dependencies. The plugin also knows the records that Odoo
+itself creates: `model_…`, `field_…`, `module_…`, records of parents in `_inherits` and in fields with `delegate=True`.
+If the data does not have an id, but its name is written in quotes in the module of the record or in the module that
+refers to it, the plugin says nothing: code may create the record. A group of a module that is not a dependency is no
+mistake: for Odoo nobody is in it.
 
 **Files of data.** `src/xml.rs` checks the XML and CSV files of the manifest against the same models. A view is checked
 with the fields of its model; a view that inherits another one also with the fields of the lines inside. mypy cannot

@@ -27,7 +27,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::check::{Check, Finding, model_name};
 use crate::data;
 use crate::domain::{Place, wrong_key};
-use crate::field::FieldType;
+use crate::field::{self, FieldType};
 use crate::layout::{Laid, Stubs, lay_out};
 use crate::made::Makers;
 use crate::names::{Walk, hint, no_field, walk};
@@ -472,16 +472,18 @@ impl Core {
         self.lent().get(id)?.first().cloned()
     }
 
-    /// The model of a record that Odoo creates for `_inherits`: `base.user_admin_res_partner`.
+    /// The model of a record that Odoo creates for `_inherits` or a field with `delegate=True`:
+    /// `base.user_admin_res_partner`.
     fn parent_record(&self, records: &data::Records, id: &str) -> Option<String> {
         let whole = self.whole_view();
         id.match_indices('_').find_map(|(at, _)| {
             let model = whole.model(records.get(id.get(..at)?)?).found()?;
             let parents = model.linearization().filter_map(|class| class.inherits());
-            let mut names = parents.flatten().map(|(parent, _)| parent);
+            let names = parents.flatten().map(|(parent, _)| parent.to_owned());
+            let links = model.fields().filter(|one| field::is_set(one, "delegate"));
             names
+                .chain(links.filter_map(|link| field::comodel(&link)))
                 .find(|parent| id.get(at + 1..) == Some(&parent.replace('.', "_")))
-                .map(str::to_owned)
         })
     }
 

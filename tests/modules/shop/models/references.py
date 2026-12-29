@@ -17,6 +17,8 @@ class Referring(models.Model):
         reveal_type(self.env.ref("base.main_company"))
         # > base:res.partner
         reveal_type(self.env.ref("base.user_admin_res_partner"))
+        # > base:ir.actions.server
+        reveal_type(self.env.ref("base.autovacuum_job_ir_actions_server"))
         # > shop.item
         reveal_type(self.env.ref("shop.first", raise_if_not_found=False))
         # > base:res.groups | None
