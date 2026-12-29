@@ -15,6 +15,7 @@ permissions:
 
 env:
   MATURIN: maturin[zig]==1.17.1
+  WHEEL: wheel==0.48.0
 
 jobs:
   version:
@@ -60,6 +61,12 @@ jobs:
           enable-cache: false
       - run: rustup toolchain install && rustup target add ${{ matrix.target }}
       - run: uvx --from "$MATURIN" maturin build --release --locked --out dist --zig --target ${{ matrix.target }}
+      - name: Leave one of the two names of the same platform
+        run: |
+          platform="manylinux_2_17_${TARGET%%-*}"
+          uvx --from "$WHEEL" wheel tags --remove --platform-tag "$platform" dist/*."$platform".whl
+        env:
+          TARGET: ${{ matrix.target }}
       - run: .github/odoo.sh "$RUNNER_TEMP/odoo"
       - name: Test on the oldest and the newest Python
         run: |
