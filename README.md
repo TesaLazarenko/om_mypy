@@ -212,8 +212,8 @@ def _prepare_note(self, partner: ResPartner) -> dict[str, Any]: ...
   невідомі моделі й поля, крім схожих на наявні: це описки. Перевірка моделі модуля (`"sale.order" in self.env`) або його запису
   (`env.ref("sale.…", raise_if_not_found=False)`) означає те саме.
 
-Повний перелік меж і те, як усе влаштовано: [docs/how-it-works.md](docs/how-it-works.md). Частка хибних повідомлень,
-зрілість проєкту й порівняння з `odoo_typing`: [docs/quality.md](docs/quality.md).
+Повний перелік меж і те, як усе влаштовано: [docs/how-it-works.md](docs/how-it-works.md). Частка хибних повідомлень і
+зрілість проєкту: [docs/quality.md](docs/quality.md).
 
 ## Розробка
 
