@@ -27,9 +27,11 @@ def test_strict(tmp_path: Path, version: str) -> None:
     project.edit(FILE, "def action_open(self) -> dict[str, Any]:", "def action_open(self):")
     project.edit(FILE, "return self.good_ids.filtered", "return self.partner_id.filtered")
     project.edit(FILE, "        return records\n", "        return True\n")
+    project.edit(FILE, "totals: defaultdict[str, float] =", "totals =")
     output = project.check(*options)
     assert "Function is missing a return type annotation  [no-untyped-def]" in output
     assert 'has no attribute "partner_id"' in output
     assert "Incompatible return value type" in output
     assert "Returning Any from function" in output
-    assert "Found 4 errors in 1 file" in output
+    assert 'Need type annotation for "totals"' in output
+    assert "Found 5 errors in 1 file" in output

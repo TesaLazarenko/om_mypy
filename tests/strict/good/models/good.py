@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 from typing import Any
 
 from odoo import _, api, fields, models, tools
@@ -39,6 +40,12 @@ class Good(models.Model):
     def action_open(self) -> dict[str, Any]:
         self.ensure_one()
         return {"type": "ir.actions.act_window", "res_id": self.id, "name": self.name}
+
+    def totals(self) -> dict[str, float]:
+        totals: defaultdict[str, float] = defaultdict(lambda: 0)
+        for one in self:
+            totals[one.name or ""] += one.total
+        return totals
 
     @api.onchange("partner_id")
     def _onchange_partner(self) -> None:

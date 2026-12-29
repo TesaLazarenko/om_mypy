@@ -7,6 +7,13 @@ from odoo import models
 from odoo.tools import OrderedSet
 
 
+Nested = list["Nested"]
+
+
+def nested() -> Nested:
+    return []
+
+
 class Item(models.Model):
     _inherit = "shop.item"
 
@@ -36,6 +43,32 @@ class Item(models.Model):
         # > collections.defaultdict[int, list[int]]
         reveal_type(names)
         return names
+
+    def _known(self):
+        by_id = defaultdict(lambda: self.env["shop.item"], {item.id: item for item in self})
+        # ! Invalid index type "str" for "defaultdict[int, Item]"; expected type "int"  [index]
+        by_id["x"] = self
+        names = defaultdict(dict[int, str])
+        # > collections.defaultdict[Any, dict[int, str]]
+        reveal_type(names)
+        numbered = defaultdict(lambda: {1: "x"})
+        # > collections.defaultdict[Any, dict[int, str]]
+        reveal_type(numbered)
+        return by_id, names, numbered
+
+    def _empty_values(self):
+        last = defaultdict(lambda: False)
+        found = defaultdict(lambda: None)
+        ends = defaultdict(lambda: [None, None])
+        for item in self:
+            last[item.partner_id] = item
+            found[item.partner_id] = item
+            ends[item.partner_id][0] = item.day
+        return last, found, ends
+
+    def _of_itself(self):
+        found = defaultdict(lambda: nested())
+        return found
 
     def _ordered(self):
         found = OrderedSet()

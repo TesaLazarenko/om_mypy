@@ -100,7 +100,8 @@ with `False` in all its values (`dict.fromkeys(ids, False)`) may get anything. V
 
 **Empty containers.** mypy asks for an annotation of `defaultdict(lambda: self.env["res.partner"])` and `OrderedSet()`,
 because it does not know the keys. The plugin reads such keys as `Any` and keeps what is known: the values of that
-`defaultdict` are partners, and their fields are checked. `defaultdict(lambda: 0)` holds any numbers.
+`defaultdict` are partners, and their fields are checked. `lambda: 0`, `lambda: False` and `lambda: None` only begin the
+values, so those may be anything. With `--strict` mypy asks for the annotation as usual.
 
 **What is missing.** mypy asks about a name that the classes lack through `__getattr__`. The plugin reports a mistake only
 when `om_struct` is sure that there is no such name. The models that inherit an abstract model may have the name: then

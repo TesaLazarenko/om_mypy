@@ -57,6 +57,7 @@ from mypy.types import (
     ProperType,
     TupleType,
     Type,
+    TypeAliasType,
     TypeType,
     UninhabitedType,
     UnionType,
@@ -236,28 +237,41 @@ def container(ctx: FunctionContext) -> Type:
     makes is known: `defaultdict(lambda: self.env["res.partner"])` holds partners."""
     made = get_proper_type(ctx.default_return_type)
     if not isinstance(made, Instance):
-        return made
+        return ctx.default_return_type
+    opened = made.copy_modified(args=[_of_anything(one) for one in made.args])
+    if opened == made:
+        return ctx.default_return_type
     if made.type.fullname != DEFAULT_DICT:
-        return _of_anything(made)
+        return opened
     factory = ctx.args[0][0] if ctx.args and ctx.args[0] else None
     value = get_proper_type(made.args[1])
     # mypy itself learns the keys of `defaultdict(list)` from what the function does next.
     is_learned = isinstance(value, Instance) and len(value.args) < 2
     if isinstance(factory, RefExpr) and is_learned:
         return made
-    # The zero of `defaultdict(lambda: 0)` begins sums of any numbers.
-    return _of_anything(made, "builtins.int")
+    return _with_open_start(opened) if isinstance(factory, LambdaExpr) else opened
 
 
-def _of_anything(kind: Type, start: str = "") -> Type:
-    proper = get_proper_type(kind)
-    if isinstance(proper, UninhabitedType):
+def _of_anything(kind: Type) -> Type:
+    if isinstance(kind, TypeAliasType):
+        return kind  # Its author wrote it; it may also have itself among its parts.
+    if isinstance(kind, UninhabitedType):
         return any_type()
-    if isinstance(proper, Instance):
-        if proper.type.fullname == start:
-            return any_type()
-        return proper.copy_modified(args=[_of_anything(one, start) for one in proper.args])
+    if isinstance(kind, Instance):
+        return kind.copy_modified(args=[_of_anything(one) for one in kind.args])
     return kind
+
+
+def _with_open_start(kind: Type) -> Type:
+    """The values that `lambda: 0`, `lambda: False` and `lambda: [None, None]` begin with tell
+    nothing about the next ones: sums of any numbers, records."""
+    if isinstance(kind, NoneType):
+        return any_type()
+    if not isinstance(kind, Instance):
+        return kind
+    if kind.type.fullname in ("builtins.bool", "builtins.int"):
+        return any_type()
+    return kind.copy_modified(args=[*kind.args[:-1], *map(_with_open_start, kind.args[-1:])])
 
 
 def class_of(ctx: FunctionContext) -> Type:
