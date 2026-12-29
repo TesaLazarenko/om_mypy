@@ -384,6 +384,8 @@ def prepare(types: Types, ctx: ClassDefContext) -> None:
                 statement.type = statement.unanalyzed_type = any_type()
         elif isinstance(statement, Decorator) and statement.func.arguments:
             _prepare_decorated(types, ctx.cls.info, statement)
+        elif isinstance(statement, FuncDef) and statement.arg_names[:1] == ["env"]:
+            _prepare_sitemap(types, ctx.api, statement)
 
 
 def _prepare_decorated(types: Types, info: TypeInfo, method: Decorator) -> None:
@@ -395,6 +397,18 @@ def _prepare_decorated(types: Types, info: TypeInfo, method: Decorator) -> None:
     owner.is_self = True
     if _sets_environment(method.func, owner.name) and not info.get("env"):
         add_variable(info, "env", types.named("Environment"))
+
+
+def _prepare_sitemap(types: Types, api: SemanticAnalyzerPluginInterface, function: FuncDef) -> None:
+    """`def sitemap_shop(env, rule, qs)` in a controller: `route(sitemap=sitemap_shop)` takes it as
+    a function, so it gets no `self`."""
+    function.is_static = True
+    if function.type is None:
+        kinds: list[Type] = [types.named("Environment")]
+        kinds += [any_type()] * (len(function.arguments) - 1)
+        fallback = api.named_type("builtins.function")
+        kind = CallableType(kinds, function.arg_kinds, function.arg_names, any_type(), fallback)
+        function.type = function.unanalyzed_type = kind
 
 
 def _report_unloaded(ctx: ClassDefContext) -> None:

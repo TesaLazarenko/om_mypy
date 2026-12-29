@@ -46,19 +46,23 @@ pub(crate) fn result_of(method: &str) -> Option<&'static str> {
 
 /// What attributes read as where Odoo declares something else. Odoo 17 gives `ids` no type,
 /// `env.cr` of Odoo 18 has a type without `execute`, the context of Odoo 20 is of a class that mypy
-/// cannot index, and a request that a controller sees always has an environment.
+/// cannot index, and a controller always works with a request that has an environment.
 pub(crate) fn reading(class: &str, attribute: &str) -> Option<&'static str> {
     let is_environment = matches!(
         class,
         "odoo.api.Environment" | "odoo.orm.environments.Environment"
     );
     let is_request = matches!(class, "odoo.http.Request" | "odoo.http.requestlib.Request");
+    let is_controller = matches!(
+        class,
+        "odoo.http.Controller" | "odoo.http.routing_map.Controller"
+    );
     let is_record = matches!(class, "odoo.models.BaseModel" | "odoo.orm.models.BaseModel");
     Some(match attribute {
         "ids" if is_record => "ids",
         "cr" if is_environment => "Cursor",
         "context" if is_environment => "dict",
-        "env" if is_request => "Environment",
+        "env" if is_request || is_controller => "Environment",
         "registry" if is_request => "Registry",
         "params" if is_request => "dict",
         _ => return None,
