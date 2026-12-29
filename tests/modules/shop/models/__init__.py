@@ -3,11 +3,15 @@
 
 from . import item  # isort: skip
 from . import (
+    absent,
     assignments,
     calls,
     closing,
     declarations,
     domains,
+    far_model,
+    far_record,
+    far_unasked,
     groups,
     ids,
     installed,
@@ -19,6 +23,7 @@ from . import (
     product,
     reads,
     references,
+    searched,
     values,
     written,
 )

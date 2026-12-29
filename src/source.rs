@@ -26,6 +26,11 @@ pub(crate) struct Source {
     pub(crate) popped: Vec<Spot>,
     /// The XML ids that the file refers to.
     pub(crate) ids: HashSet<String>,
+    /// The modules whose records may be absent: `env.ref("sale.x", raise_if_not_found=False)`.
+    pub(crate) optional: HashSet<String>,
+    /// The modules that the file looks for by name: `env["ir.module.module"]._get("sale")`,
+    /// `….search([("name", "=", "sale")])`, `env.ref("base.module_sale")`.
+    pub(crate) modules: HashSet<String>,
     /// The variables of functions with a dict that nothing else can change: each `values = {…}`
     /// whose name is then only read or written by key, asked for a method of a dict or returned.
     pub(crate) closed: Vec<Spot>,
@@ -80,6 +85,29 @@ fn last_name(expression: &Expr) -> Option<&str> {
     }
 }
 
+/// Whether the expression starts with the model of modules, as `env["ir.module.module"].sudo()`.
+fn holds_modules(expression: &Expr) -> bool {
+    match expression {
+        Expr::Attribute(attribute) => holds_modules(&attribute.value),
+        Expr::Call(call) => holds_modules(&call.func),
+        Expr::Subscript(subscript) => matches!(
+            &*subscript.slice,
+            Expr::StringLiteral(text) if text.value.to_str() == "ir.module.module"
+        ),
+        _ => false,
+    }
+}
+
+/// The texts of a literal or of a list of them.
+fn texts(expression: &Expr) -> Vec<String> {
+    match expression {
+        Expr::StringLiteral(text) => vec![text.value.to_str().to_owned()],
+        Expr::List(list) => list.elts.iter().flat_map(texts).collect(),
+        Expr::Tuple(tuple) => tuple.elts.iter().flat_map(texts).collect(),
+        _ => Vec::new(),
+    }
+}
+
 fn has_part(name: &str, parts: &[&str]) -> bool {
     parts.iter().any(|part| name.contains(part))
 }
@@ -103,12 +131,37 @@ fn holds_values(expression: &Expr) -> bool {
 
 impl Reader {
     fn ask(&mut self, expression: &Expr) {
-        match expression {
-            Expr::StringLiteral(text) => {
-                self.found.asked.insert(text.value.to_str().to_owned());
+        self.found.asked.extend(texts(expression));
+    }
+
+    /// Remembers the modules that a call looks for.
+    fn look_for_modules(&mut self, name: &str, call: &ExprCall) {
+        let Some(first) = call.arguments.args.first() else {
+            return;
+        };
+        let is_of_modules =
+            matches!(&*call.func, Expr::Attribute(method) if holds_modules(&method.value));
+        match name {
+            "ensure_installed" => self.found.modules.extend(texts(first)),
+            "_get" if is_of_modules => self.found.modules.extend(texts(first)),
+            "ref" => {
+                let ids = texts(first).into_iter();
+                let names = ids.filter_map(|id| Some(id.strip_prefix("base.module_")?.to_owned()));
+                self.found.modules.extend(names);
             }
-            Expr::List(list) => list.elts.iter().for_each(|item| self.ask(item)),
-            Expr::Tuple(tuple) => tuple.elts.iter().for_each(|item| self.ask(item)),
+            "search" | "search_count" if is_of_modules => {
+                let Expr::List(domain) = first else {
+                    return;
+                };
+                for condition in &domain.elts {
+                    if let Expr::Tuple(condition) = condition
+                        && let [Expr::StringLiteral(field), _, value] = &condition.elts[..]
+                        && field.value.to_str() == "name"
+                    {
+                        self.found.modules.extend(texts(value));
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -150,6 +203,17 @@ impl Reader {
         {
             let spot = self.spot(owner.range.start(), key.value.to_str());
             self.found.popped.push(spot);
+        }
+    }
+
+    fn refer(&mut self, call: &ExprCall) {
+        let raises = call.arguments.find_argument_value("raise_if_not_found", 1);
+        if let Some(Expr::StringLiteral(id)) = call.arguments.args.first()
+            && let Some(Expr::BooleanLiteral(raises)) = raises
+            && !raises.value
+            && let Some((module, _)) = id.value.to_str().split_once('.')
+        {
+            self.found.optional.insert(module.to_owned());
         }
     }
 
@@ -209,6 +273,10 @@ impl<'a> Visitor<'a> for Reader {
                     Expr::Attribute(attribute) => holds_names(&attribute.value),
                     _ => false,
                 };
+                self.look_for_modules(name, call);
+                if name == "ref" {
+                    self.refer(call);
+                }
                 let first = call.arguments.args.first();
                 let id = first.filter(|_| REFERENCES.contains(&name));
                 let groups = call.arguments.find_keyword("groups").map(|one| &one.value);
@@ -336,6 +404,27 @@ def f(self):
                 .all(|name| asked.contains(*name))
         );
         assert_eq!(asked.len(), 4);
+    }
+
+    #[test]
+    fn modules_are_found_in_all_ways_to_look_for_them() {
+        let text = "
+def f(self):
+    self.env['ir.module.module']._get('one')
+    self.env['ir.module.module'].sudo().search([('name', '=', 'two'), ('state', '=', 'installed')])
+    self.env['ir.module.module'].search_count([('name', 'in', ['three', 'four'])])
+    self.env.ref('base.module_five').state
+    self.ensure_installed('six')
+    self.env['ir.model']._get('res.partner')
+    self.env['product.product'].search([('name', '=', 'Desk')])
+";
+        let modules = Source::new(text).modules;
+        assert!(
+            ["one", "two", "three", "four", "five", "six"]
+                .iter()
+                .all(|name| modules.contains(*name))
+        );
+        assert_eq!(modules.len(), 6);
     }
 
     #[test]

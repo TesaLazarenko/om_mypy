@@ -214,11 +214,57 @@ impl Core {
         let Some(model) = whole.model(model).found() else {
             return false;
         };
-        model
+        let mut declaring = model
             .linearization()
             .filter(|class| class.members().any(|member| member.name() == name))
+            .peekable();
+        if declaring.peek().is_none() {
+            let mut others = Vec::new();
+            for class in model.linearization() {
+                others.extend(class.members().map(|member| member.name()));
+            }
+            return self.may_be_of_absent(path, name, others.into_iter());
+        }
+        declaring
             .filter_map(|class| class.module())
-            .any(|module| self.is_asked(path, module.name()))
+            .any(|module| self.asks_for_module(path, module.name()))
+    }
+
+    /// Whether a name that no source has may come from a module that the file looks for and that is
+    /// not here, as those of Enterprise. A name that is close to a known one is a mistake.
+    fn may_be_of_absent<'n>(
+        &self,
+        path: &str,
+        name: &str,
+        others: impl Iterator<Item = &'n str>,
+    ) -> bool {
+        let source = self.source(path);
+        let mut modules = source.modules.iter();
+        modules.any(|module| self.snapshot().module(module).is_none())
+            && hint(name, others).is_empty()
+    }
+
+    /// Whether a file asks if the module is there: by its name, by a model that it declares or by
+    /// one of its records.
+    fn asks_for_module(&self, path: &str, module: &str) -> bool {
+        self.asked_modules(&self.source(path)).contains(module)
+    }
+
+    fn asked_modules(&self, source: &Source) -> BTreeSet<String> {
+        let whole = self.whole_view();
+        let models = source
+            .asked
+            .iter()
+            .filter_map(|name| whole.model(name).found());
+        let owners = models.flat_map(|model| model.declared_by());
+        let owners = owners.map(|owner| owner.name().to_owned());
+        let named = source.asked.iter().chain(&source.optional);
+        named
+            .chain(&source.modules)
+            .cloned()
+            .chain(owners)
+            .filter(|name| !name.is_empty())
+            .collect()
     }
 
     /// Whether the field is the link of `_inherits` that no class declares: Odoo 17 and 18 add it.
@@ -297,7 +343,7 @@ impl Core {
             }
             let source = Source::new(text);
             ids.extend(source.ids.iter().cloned());
-            asked.extend(source.asked.iter().filter(|name| !name.is_empty()).cloned());
+            asked.extend(self.asked_modules(&source));
             let is_strange = |id: &String| {
                 let owner = id.split('.').next().unwrap_or_default();
                 snapshot.module(owner).is_none()
@@ -1164,12 +1210,14 @@ impl Core {
             return None;
         }
         let whole = self.whole_view();
-        let is_module_asked = whole.model(model).found().is_some_and(|found| {
-            found
-                .declared_by()
-                .any(|one| self.is_asked(path, one.name()))
-        });
-        (!is_module_asked).then_some(complaint)
+        let is_expected = if let Some(found) = whole.model(model).found() {
+            let mut owners = found.declared_by();
+            owners.any(|one| self.asks_for_module(path, one.name()))
+        } else {
+            let names: Vec<_> = whole.models().map(|other| other.name()).collect();
+            self.may_be_of_absent(path, model, names.into_iter())
+        };
+        (!is_expected).then_some(complaint)
     }
 
     /// The fields that a class writes.
@@ -1317,6 +1365,9 @@ impl Core {
         if self.is_asked(path, owner) || self.is_asked(path, id) {
             return None;
         }
+        if !self.sees(module, owner) && self.asks_for_module(path, owner) {
+            return None;
+        }
         if self.snapshot().module(owner).is_none() && self.asks_for_strange(path) {
             return None;
         }
@@ -1329,8 +1380,8 @@ impl Core {
         let whole = self.whole_view();
         let snapshot = self.snapshot();
         let source = self.source(path);
-        let mut names = source.asked.iter().filter(|name| !name.is_empty());
-        names.any(|name| {
+        let names = source.asked.iter().chain(&source.modules);
+        names.filter(|name| !name.is_empty()).any(|name| {
             whole.model(name).found().is_none()
                 && snapshot.module(name).is_none()
                 && !whole

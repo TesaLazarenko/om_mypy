@@ -9,3 +9,9 @@ class Far(models.Model):
     _description = "Far"
 
     name = fields.Char()
+
+
+class Partner(models.Model):
+    _inherit = "res.partner"
+
+    far_note = fields.Char()

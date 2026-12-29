@@ -160,7 +160,11 @@ def _prepare_note(self, partner: ResPartner) -> dict[str, Any]: ...
 - **Необов'язкові модулі.** Якщо файл перевіряє, чи є модель або поле (`"sale.order" in self.env`,
   `hasattr(self, "x")`, `"x" in self._fields`, `"x" in record`), плагін мовчить про цю назву в усьому файлі. Пошук у
   значеннях (`"x" in vals`, `vals.get("x")`) такою перевіркою не є. Так само можна запитати про модуль:
-  `env["ir.module.module"]._get("sale").state == "installed"`; тоді плагін мовчить про поля, які дає `sale`.
+  `env["ir.module.module"]._get("sale").state == "installed"`; тоді плагін мовчить про моделі, поля й записи, які дає
+  `sale`. Пошук (`env["ir.module.module"].search([("name", "=", "sale")])`) і `env.ref("base.module_sale")` теж є
+  таким запитанням. Якщо коду цього модуля немає (наприклад, він з Enterprise), плагін мовчить в усьому файлі про
+  невідомі моделі й поля, крім схожих на наявні: це описки. Перевірка моделі модуля (`"sale.order" in self.env`) або його запису
+  (`env.ref("sale.…", raise_if_not_found=False)`) означає те саме.
 
 Повний перелік меж і те, як усе влаштовано: [docs/how-it-works.md](docs/how-it-works.md).
 

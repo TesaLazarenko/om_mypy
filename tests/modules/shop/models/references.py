@@ -42,8 +42,6 @@ class Referring(models.Model):
         self.env.user.has_group("shop.first")
         self.env.user.has_group("base.group_user")
         self.env.user.has_group("shop_far.group")
-        # ! XML id "shop_far.far" belongs to the module "shop_far", which is not among the dependencies of "shop"  [odoo-depends]
-        self.env.ref("shop_far.far")
         # ! XML id "shop.page" is a record of "ir.ui.view", not of "ir.actions."  [odoo-xmlid]
         self.env["ir.actions.act_window"]._for_xml_id("shop.page")
         self.env["ir.actions.act_window"]._for_xml_id("shop.open")

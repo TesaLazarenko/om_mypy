@@ -162,7 +162,12 @@ An empty field reads as `False` in Odoo, so an optional text field has the type 
 - **Optional modules.** When a file asks whether a model or a field is there (`"sale.order" in self.env`,
   `hasattr(self, "x")`, `"x" in self._fields`, `"x" in record`), the plugin says nothing about this name in the whole
   file. A look into values (`"x" in vals`, `vals.get("x")`) is not such a question. You can ask about a module too:
-  `env["ir.module.module"]._get("sale").state == "installed"`; then the plugin says nothing about the fields of `sale`.
+  `env["ir.module.module"]._get("sale").state == "installed"`; then the plugin says nothing about the models, fields and
+  records of `sale`. A search (`env["ir.module.module"].search([("name", "=", "sale")])`) and
+  `env.ref("base.module_sale")` ask the same. When the code of that module is not there (it is of Enterprise, for
+  example), the plugin says nothing in the whole file about unknown models and fields, except those close to known
+  ones: these are typos. A question about a model of the module (`"sale.order" in self.env`) or about its record
+  (`env.ref("sale.…", raise_if_not_found=False)`) means the same.
 
 All limits and how everything works: [docs/how-it-works.en.md](docs/how-it-works.en.md).
 

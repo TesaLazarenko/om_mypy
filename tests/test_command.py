@@ -105,6 +105,18 @@ def lend_record(project: Project) -> None:
     project.edit("shop_far/far.xml", 'id="far"', 'id="shop.frist"')
 
 
+def change_far_field(project: Project) -> None:
+    project.edit("shop_far/models/far.py", "far_note", "far_text")
+
+
+def add_absent_module(project: Project) -> None:
+    """The module that a file looks for comes, and has nothing of what the file wants of it."""
+    module = project.root / "shop_enterprise"
+    module.mkdir()
+    (module / "__init__.py").touch()
+    (module / "__manifest__.py").write_text('{"name": "Enterprise", "depends": ["base"]}')
+
+
 def remove_module(project: Project) -> None:
     (project.root / "shop_far").rename(project.root.parent / "elsewhere")
 
@@ -127,6 +139,8 @@ CHANGES = [
     change_record,
     change_list_of_files,
     lend_record,
+    change_far_field,
+    add_absent_module,
     remove_module,
 ]
 
