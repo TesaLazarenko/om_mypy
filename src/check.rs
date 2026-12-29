@@ -16,6 +16,7 @@ use crate::domain::Place;
 use crate::field;
 use crate::names::{Walk, no_field, no_method, order_fields, walk};
 use crate::orm;
+use crate::sql;
 
 /// One mistake in a class.
 #[pyclass(frozen, get_all, module = "om_mypy._native")]
@@ -275,6 +276,12 @@ impl Check<'_> {
 
     fn attribute(&mut self, member: &MemberDefinitionRef<'_>) {
         let name = member.name();
+        let text = member.extent().and_then(|extent| extent.text().ok());
+        for definition in text.as_deref().map_or_default(definitions) {
+            for column in sql::columns(&definition) {
+                self.column(member, &column);
+            }
+        }
         if !matches!(
             name,
             "_order"
@@ -286,7 +293,7 @@ impl Check<'_> {
         ) {
             return;
         }
-        let Some(text) = member.extent().and_then(|extent| extent.text().ok()) else {
+        let Some(text) = text else {
             return;
         };
         for value in texts(text.trim_start()) {
@@ -297,6 +304,30 @@ impl Check<'_> {
             } else {
                 self.path(member, "odoo-field", &value);
             }
+        }
+    }
+
+    /// Checks a column that a constraint or an index names.
+    fn column(&mut self, member: &MemberDefinitionRef<'_>, name: &str) {
+        let model = self.model;
+        self.path(member, "odoo-field", name);
+        // `res.users` has a column for a field that is not stored.
+        let mut classes = model.linearization();
+        let makes_columns = classes.any(|class| {
+            let is_own = class.qualified_name().starts_with("odoo.addons.");
+            is_own
+                && ["init", "_auto_init"]
+                    .iter()
+                    .any(|one| class.member(one).is_some())
+        });
+        if let Some(field) = model.field(name).found()
+            && !field::is_column(&field)
+            && !makes_columns
+        {
+            let model = model.name();
+            let message =
+                format!("Field \"{name}\" of \"{model}\" is not stored: it has no column");
+            self.add(member, "odoo-field", name, message);
         }
     }
 
@@ -314,6 +345,42 @@ impl Check<'_> {
             self.add(member, "odoo-method", name, no_method(&model, name));
         }
     }
+}
+
+/// The texts in SQL that a statement of a class gives to the database:
+/// `_sql_constraints = [(name, definition, message)]`, `_code = models.Constraint(definition)`.
+fn definitions(statement: &str) -> Vec<String> {
+    const CLASSES: [&str; 3] = ["Constraint", "Index", "UniqueIndex"];
+    if !statement.contains("_sql_constraints") && !CLASSES.iter().any(|one| statement.contains(one))
+    {
+        return Vec::new();
+    }
+    let Ok(module) = parse_module(statement.trim_start()) else {
+        return Vec::new();
+    };
+    let Some(Stmt::Assign(assign)) = module.syntax().body.first() else {
+        return Vec::new();
+    };
+    let items = match &*assign.value {
+        Expr::List(list) => &list.elts[..],
+        Expr::Tuple(tuple) => &tuple.elts[..],
+        Expr::Call(call) => {
+            let is_known = match &*call.func {
+                Expr::Attribute(class) => CLASSES.contains(&class.attr.as_str()),
+                _ => false,
+            };
+            let first = call.arguments.args.first().filter(|_| is_known);
+            return first.and_then(text).into_iter().collect();
+        }
+        _ => &[],
+    };
+    let rows = items.iter().filter_map(Expr::as_tuple_expr);
+    rows.filter_map(|row| text(row.elts.get(1)?)).collect()
+}
+
+fn text(expression: &Expr) -> Option<String> {
+    let text = expression.as_string_literal_expr()?;
+    Some(text.value.to_str().to_owned())
 }
 
 fn argument<'f>(facts: &'f FieldFacts, name: &str) -> Option<&'f Value> {
@@ -397,10 +464,6 @@ fn texts(statement: &str) -> Vec<String> {
         Some(Expr::Tuple(tuple)) => &tuple.elts[..],
         Some(single) => std::slice::from_ref(single),
         None => &[],
-    };
-    let text = |item: &Expr| match item {
-        Expr::StringLiteral(text) => Some(text.value.to_str().to_owned()),
-        _ => None,
     };
     items.iter().filter_map(text).collect()
 }

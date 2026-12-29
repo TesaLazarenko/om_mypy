@@ -16,6 +16,7 @@ mod made;
 mod names;
 mod orm;
 mod source;
+mod sql;
 mod stamp;
 mod stub;
 mod xml;

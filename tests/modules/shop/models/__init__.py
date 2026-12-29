@@ -30,6 +30,7 @@ from . import (
     reads,
     references,
     searched,
+    tables,
     twice,
     values,
     written,

@@ -113,6 +113,13 @@ pub(crate) fn comodel(field: &FieldRef<'_>) -> Option<String> {
 }
 
 /// Whether a flag of the field is surely on.
+/// Whether the table of the model has a column for the field.
+pub(crate) fn is_column(field: &FieldRef<'_>) -> bool {
+    let is_stored = !matches!(field.argument("store"), None | Some(Value::Bool(false)));
+    let is_apart = matches!(field.kind(), "one2many" | "many2many");
+    field.has_unpack() || (is_stored && !is_apart)
+}
+
 pub(crate) fn is_set(field: &FieldRef<'_>, flag: &str) -> bool {
     field.argument(flag) == Some(Value::Bool(true))
 }
