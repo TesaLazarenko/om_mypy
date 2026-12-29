@@ -7,7 +7,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::path::Path;
 
-use om_struct::{FieldRef, Snapshot, Value, Version, View};
+use om_struct::{FieldRef, Gap, Snapshot, Value, Version, View};
 use pyo3::prelude::*;
 use ruff_python_ast::{Expr, Stmt};
 use ruff_python_parser::parse_module;
@@ -149,7 +149,8 @@ pub(crate) fn is_set(field: &FieldRef<'_>, flag: &str) -> bool {
 }
 
 fn keys(field: &FieldRef<'_>) -> Option<Vec<String>> {
-    if field.kind() != "selection" {
+    let is_partial = |gap: &Gap| matches!(gap, Gap::UnavailableModule { .. });
+    if field.kind() != "selection" || field.model().gaps().iter().any(is_partial) {
         return None;
     }
     let (Value::List(items) | Value::Tuple(items)) = field.argument("selection")? else {

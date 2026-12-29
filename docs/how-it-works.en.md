@@ -133,12 +133,11 @@ all functions and decorators (`http.route`, `ormcache`, `users`) as annotated wi
 | messages about XML and CSV files in plain `mypy` and `dmypy` | mypy tells only about files of Python, so the command `om-mypy` shows them |
 | code of server actions and expressions of templates in XML | the types of their variables are not in the sources |
 | fields `x_…` and methods replaced at run time | the sources do not have them |
-| types of values in `read` and `search_read` | a row is `dict[str, Any]`, because names of fields are often computed |
 | attributes made with `setattr` | the name is known only at run time |
 | values that change their type: `total = False`, then `total = 5` | mypy decides that; an annotation helps |
 | names in a variable that is assigned several times or whose keys are removed through a variable | only running code shows what it holds in the call |
 | values of a list that holds different things, and of such a dict when it changes later | they share only the type `object`, with which nothing can be done, so the plugin reads them as `Any` |
-| `super().x()` after `hasattr(super(), "x")` | mypy does not connect such a check with the call |
+| methods that a controller gets from a class of another module next to it | Odoo joins such classes at run time; to mypy they are apart |
 | the global `env` in scripts for `odoo shell` | the file does not define it; `# type: ignore` helps |
 | a check on modules of Enterprise | their code is closed; the rules are the same, but the plugin has not been run on it |
 

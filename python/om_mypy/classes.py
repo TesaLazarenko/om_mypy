@@ -31,10 +31,13 @@ from mypy.nodes import (
     MemberExpr,
     MypyFile,
     NameExpr,
+    Node,
     RefExpr,
     Statement,
     StrExpr,
+    SuperExpr,
     SymbolTableNode,
+    TempNode,
     TupleExpr,
     TypeInfo,
     TypeVarExpr,
@@ -57,7 +60,7 @@ from mypy.types import (
 )
 
 from om_mypy.types import BASES, Types, add_fields, add_variable, any_type, merge
-from om_mypy.written import statements
+from om_mypy.written import replace, statements
 
 # A method of texts that nobody calls by its name.
 
@@ -205,6 +208,7 @@ def set_members(types: Types, ctx: ClassDefContext) -> None:
         add_fields(info, answer.extra)
     api = ctx.api
     assert isinstance(api, SemanticAnalyzer)
+    open_parents(types, api, ctx.cls)
     open_domains(ctx.cls)
     unknown = declare_assigned(ctx.cls)
     if api.errors.file in api.errors.ignored_files:
@@ -312,6 +316,25 @@ def _function(statement: Statement) -> FuncDef | None:
     return function if isinstance(function, FuncDef) else None
 
 
+def open_parents(types: Types, api: SemanticAnalyzer, cls: ClassDef) -> None:
+    """Allows `super().x()` after `hasattr(super(), "x")`, and any name of `super()` in a module
+    with a dependency that is not here: reads as `Any` what no parent has."""
+    module = types.core.module_of(cls.info.module_name) or ""
+    optional = types.core.optional_parents(module, api.errors.file)
+    if optional is not None and not optional:
+        return
+    parents = cls.info.mro[1:]
+
+    def opened(node: Node) -> Node:
+        if not isinstance(node, SuperExpr) or any(node.name in one.names for one in parents):
+            return node
+        is_optional = optional is None or node.name in optional
+        return TempNode(any_type(), context=node) if is_optional else node
+
+    for function in functions(cls):
+        replace(function.body, opened)
+
+
 def open_domains(cls: ClassDef) -> None:
     """Lets variables hold any terms: `domain = [("name", "=", "x")]` may get `("id", "=", 1)`
     later, but mypy would take the first term for the type of all."""
@@ -377,6 +400,8 @@ def prepare(types: Types, ctx: ClassDefContext) -> None:
     `cls.partner = …`.
     """
     _report_unloaded(ctx)
+    assert isinstance(ctx.api, SemanticAnalyzer)
+    open_parents(types, ctx.api, ctx.cls)
     open_domains(ctx.cls)
     for statement in ctx.cls.defs.body:
         if isinstance(statement, AssignmentStmt):

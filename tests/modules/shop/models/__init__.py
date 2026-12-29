@@ -27,6 +27,7 @@ from . import (
     old_api,
     optional,
     packed,
+    parents,
     pointer,
     product,
     read_ids,

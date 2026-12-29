@@ -30,7 +30,7 @@ use crate::compared::Kinds;
 use crate::data;
 use crate::domain::{Place, wrong_key};
 use crate::field::{self, FieldType};
-use crate::layout::{Laid, Stubs, lay_out};
+use crate::layout::{Laid, Stubs, lay_out, unavailable};
 use crate::made::Makers;
 use crate::names::{Walk, hint, no_field, walk};
 use crate::orm;
@@ -76,6 +76,8 @@ struct State {
     parameters: Option<Arc<BTreeSet<String>>>,
     /// The names of the fields of all models.
     fields: Option<Arc<BTreeSet<String>>>,
+    /// The modules with a dependency that is not here.
+    partial: Option<Arc<HashSet<String>>>,
     /// The search views of all modules.
     searches: Option<Arc<Searches>>,
     /// The records of data files, by module.
@@ -140,6 +142,7 @@ impl State {
             taken_out: None,
             parameters: None,
             fields: None,
+            partial: None,
             searches: None,
             data: HashMap::new(),
             makers: HashMap::new(),
@@ -334,6 +337,7 @@ impl Core {
                 || whole.model(word).found().is_some()
         };
         provided.vague.hash(hasher);
+        self.is_partial(module.name()).hash(hasher);
         self.parameters().hash(hasher);
         if let Some(view) = self.view(module.name()) {
             let taken_out = self.taken_out();
@@ -472,9 +476,9 @@ impl Core {
     }
 
     /// Why a field cannot have a parameter: Odoo only warns of it in the log.
-    pub(crate) fn parameter_error(&self, name: &str) -> Option<String> {
+    pub(crate) fn parameter_error(&self, module: &str, name: &str) -> Option<String> {
         let known = self.parameters();
-        if known.is_empty() || known.contains(name) {
+        if known.is_empty() || known.contains(name) || self.is_partial(module) {
             return None;
         }
         let public = known.iter().map(String::as_str);
@@ -495,7 +499,10 @@ impl Core {
     /// Why `default_name` in a context gives no value: no model has such a field.
     pub(crate) fn default_error(&self, module: &str, name: &str) -> Option<String> {
         let known = self.all_fields();
-        if known.contains(name) || self.is_in_code(module, &[format!("default_{name}")]) {
+        if known.contains(name)
+            || self.is_partial(module)
+            || self.is_in_code(module, &[format!("default_{name}")])
+        {
             return None;
         }
         let hint = hint(name, known.iter().map(String::as_str));
@@ -530,6 +537,7 @@ impl Core {
         let key = format!("search_default_{name}");
         if known.is_empty()
             || known.contains(name)
+            || self.is_partial(module)
             || self.is_in_code(
                 module,
                 &[
@@ -652,6 +660,17 @@ impl Core {
         })
     }
 
+    /// Whether something that the module depends on is not here, so nobody can tell what is missing.
+    pub(crate) fn is_partial(&self, module: &str) -> bool {
+        if let Some(known) = &lock(&self.state).partial {
+            return known.contains(module);
+        }
+        let found: HashSet<_> = unavailable(&self.snapshot()).into_keys().collect();
+        let is_partial = found.contains(module);
+        lock(&self.state).partial = Some(Arc::new(found));
+        is_partial
+    }
+
     /// Whether a module comes with another one.
     fn sees(&self, module: &str, other: &str) -> bool {
         self.view(module)
@@ -671,6 +690,9 @@ impl Core {
         let snapshot = self.snapshot();
         let Some((owner, model)) = self.record(id) else {
             let owner = snapshot.module(prefix);
+            if owner.is_none() && self.is_partial(module) {
+                return None;
+            }
             let makers = [owner, snapshot.module(module)];
             if makers
                 .iter()
@@ -690,7 +712,7 @@ impl Core {
             return Some(("odoo-xmlid", message));
         }
         // Nobody is in a group that is not there.
-        if wanted == GROUPS || self.sees(module, &owner) {
+        if wanted == GROUPS || self.sees(module, &owner) || self.is_partial(module) {
             return None;
         }
         let lent = self.lent(); // Reads the data of all modules, so it comes after the quick answer.
@@ -740,7 +762,8 @@ impl Core {
     /// Why a module cannot use a model.
     pub(crate) fn missing_model(&self, module: &str, model: &str) -> Option<Complaint> {
         let view = self.view(module)?;
-        if !matches!(view.model(model), Lookup::Absent) && !only_extended(&view, model) {
+        let is_seen = !matches!(view.model(model), Lookup::Absent) && !only_extended(&view, model);
+        if is_seen || self.is_partial(module) {
             return None;
         }
         let whole = self.whole_view();
@@ -1551,6 +1574,11 @@ impl Core {
     }
 
     /// Whether a file asks if something with this name is there.
+    /// The names of `super()` that may be absent; nothing when any of them may.
+    fn optional_parents(&self, module: &str, path: &str) -> Option<BTreeSet<String>> {
+        (!self.is_partial(module)).then(|| self.source(path).parents.clone())
+    }
+
     fn is_asked(&self, path: &str, name: &str) -> bool {
         self.source(path).asked.contains(name)
     }

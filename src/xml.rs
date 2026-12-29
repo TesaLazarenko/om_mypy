@@ -666,6 +666,9 @@ impl<'v> Check<'v> {
         models: &[ModelRef<'v>],
         (name, key): (&str, &str),
     ) {
+        if self.core.is_partial(self.module) {
+            return;
+        }
         let whole = self.core.whole_view();
         let version = whole.snapshot().version();
         let models = models

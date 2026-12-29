@@ -3,7 +3,7 @@
 
 //! What the text of one file tells and mypy does not pass on.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use ruff_python_ast::visitor::{self, Visitor};
 use ruff_python_ast::{CmpOp, Expr, ExprCall, ExprCompare, ExprDict, ExprName, Stmt};
@@ -19,6 +19,8 @@ pub(crate) struct Source {
     /// The texts with which the file asks whether a model, a field or a module is there:
     /// `"sale.order" in self.env`, `hasattr(record, "x")`. It expects that they may be absent.
     pub(crate) asked: HashSet<String>,
+    /// The names that the file looks for in `super()`: `hasattr(super(), "_compute_city")`.
+    pub(crate) parents: BTreeSet<String>,
     /// The texts that attributes are set to or compared with: `order.state = "draft"`,
     /// `order.state in ("draft", "sent")`.
     pub(crate) keys: HashMap<Spot, Vec<String>>,
@@ -140,6 +142,23 @@ fn holds_values(expression: &Expr) -> bool {
 impl Reader {
     fn ask(&mut self, expression: &Expr) {
         self.found.asked.extend(texts(expression));
+    }
+
+    /// Remembers what a call asks for: `hasattr(super(), "x")`, `self.env.get("x")`.
+    fn question(&mut self, name: &str, call: &ExprCall) {
+        if matches!(name, "hasattr" | "getattr")
+            && let [Expr::Call(owner), key, ..] = &call.arguments.args[..]
+            && last_name(&owner.func) == Some("super")
+        {
+            self.found.parents.extend(texts(key));
+        }
+        let is_lookup = matches!(
+            &*call.func,
+            Expr::Attribute(method) if name == "get" && holds_names(&method.value)
+        );
+        if is_lookup || QUESTIONS.contains(&name) {
+            call.arguments.args.iter().for_each(|item| self.ask(item));
+        }
     }
 
     /// Remembers the modules that a call looks for.
@@ -333,10 +352,6 @@ impl<'a> Visitor<'a> for Reader {
                     Expr::Attribute(attribute) => attribute.attr.as_str(),
                     _ => "",
                 };
-                let is_lookup = |function: &Expr| match function {
-                    Expr::Attribute(attribute) => holds_names(&attribute.value),
-                    _ => false,
-                };
                 self.look_for_modules(name, call);
                 if name == "ref" {
                     self.refer(call);
@@ -351,9 +366,7 @@ impl<'a> Visitor<'a> for Reader {
                         self.found.ids.extend(ids);
                     }
                 }
-                if QUESTIONS.contains(&name) || (name == "get" && is_lookup(&call.func)) {
-                    call.arguments.args.iter().for_each(|item| self.ask(item));
-                }
+                self.question(name, call);
             }
             _ => {}
         }

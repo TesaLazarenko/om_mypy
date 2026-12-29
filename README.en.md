@@ -162,7 +162,9 @@ An empty field reads as `False` in Odoo, so an optional text field has the type 
 - **A dict in a variable.** After `vals = {"name": "x"}` mypy takes all values for texts and objects to
   `vals["price"] = 1`. The annotation `vals: dict[str, Any] = {…}` helps.
 - **Unavailable modules.** If Odoo cannot load a module (a dependency is missing, `installable: False`, another version),
-  the command says so and checks it in part.
+  the command says so and checks it in part. When a dependency is missing, the plugin says nothing about the names that
+  it could give: XML ids, fields, keys of a `Selection`, methods of `super()`.
+- **Optional methods.** After `hasattr(super(), "x")` a file may call `super().x()`: another module gives it.
 - **Optional modules.** When a file asks whether a model or a field is there (`"sale.order" in self.env`,
   `hasattr(self, "x")`, `"x" in self._fields`, `"x" in record`), the plugin says nothing about this name in the whole
   file. A look into values (`"x" in vals`, `vals.get("x")`) is not such a question. You can ask about a module too:

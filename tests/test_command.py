@@ -382,7 +382,39 @@ def test_an_unavailable_module_is_named(project: Project) -> None:
     project.edit("shop_ext/__manifest__.py", '"depends": [', '"depends": ["absent", ')
     output, notes = project.start("shop_ext").communicate()
     assert "shop_ext is checked only in part: depends on absent, which is not loaded" in notes
-    assert "shop_ext/models/item.py:28: error:" in output
+    assert "shop_ext/models/item.py:32: error:" in output
+
+
+def test_names_of_an_absent_module_are_not_mistakes(project: Project) -> None:
+    """Nobody can tell what a dependency that is not here gives."""
+    data = """<odoo>
+    <record id="one" model="shop.item"><field name="mood">absent</field></record>
+    <record id="absent.one" model="shop.item"/>
+    <record id="two" model="ir.ui.view">
+        <field name="inherit_id" ref="absent.view"/>
+        <field name="arch" type="xml">
+            <field name="day" invisible="mood == 'absent'" context="{'default_absent': 1}"/>
+        </field>
+    </record>
+    <record id="three" model="ir.ui.view"><field name="inherit_id" ref="base.gone"/></record>
+</odoo>
+"""
+    (project.root / "shop_ext/extra.xml").write_text(data, encoding="utf-8")
+    project.edit("shop_ext/__manifest__.py", '"license"', '"data": ["extra.xml"], "license"')
+    call = "        super()._absent()\n"
+    project.edit("shop_ext/models/item.py", "        # ! Too many", call + "        # ! Too many")
+    mistakes = [
+        '"absent" is not a key of the selection "mood"',
+        'Unknown XML id "absent.view"',
+        'for "default_absent"',
+        '"_absent" undefined in superclass',
+    ]
+    output = project.check("shop_ext")
+    assert all(one in output for one in mistakes), output
+    project.edit("shop_ext/__manifest__.py", '"depends": [', '"depends": ["absent", ')
+    output = project.start("shop_ext").communicate()[0]
+    assert not [one for one in mistakes if one in output], output
+    assert 'Unknown XML id "base.gone"' in output
 
 
 def test_a_directory_without_modules_is_reported(project: Project) -> None:

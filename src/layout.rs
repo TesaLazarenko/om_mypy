@@ -126,7 +126,8 @@ fn write_changed(
     directory.remove_others()
 }
 
-fn unavailable(snapshot: &Snapshot) -> HashMap<String, String> {
+/// The modules that depend on something that is not here, each with the reason.
+pub(crate) fn unavailable(snapshot: &Snapshot) -> HashMap<String, String> {
     let reason = |problem| match problem {
         Problem::UnavailableModule { module, reason, .. } => {
             Some((module.to_string(), reason.to_string()))

@@ -155,7 +155,7 @@ impl Check<'_> {
             .iter()
             .filter_map(|one| one.name.as_deref())
         {
-            if let Some(message) = self.core.parameter_error(name) {
+            if let Some(message) = self.core.parameter_error(self.module, name) {
                 self.add(member, "odoo-field", name, message);
             }
         }
