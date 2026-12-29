@@ -33,6 +33,11 @@ reads the body of the class, the plugin puts into its MRO the classes that Odoo 
 that this one depends on. So `self.name`, `super().create(…)` and the check of overridden methods work by the usual rules
 of mypy.
 
+**Controllers.** Odoo makes one class of all the classes that extend the same controller. So the plugin puts into the MRO of
+a controller the classes of the dependencies that extend it too, the last loaded first (`src/controllers.rs`): `super()`
+and `self` find their methods, and mypy compares their signatures. The classes are looked for in `controllers` and in the
+files next to the manifest.
+
 **The view of a module.** A model consists of different classes depending on where you look from. `self.env["sale.order"]`
 has the fields of `sale_stock` in the module `sale_stock` and does not have them in `sale`. The plugin builds a class of
 records of its own for every module.
@@ -137,7 +142,6 @@ all functions and decorators (`http.route`, `ormcache`, `users`) as annotated wi
 | values that change their type: `total = False`, then `total = 5` | mypy decides that; an annotation helps |
 | names in a variable that is assigned several times or whose keys are removed through a variable | only running code shows what it holds in the call |
 | values of a list that holds different things, and of such a dict when it changes later | they share only the type `object`, with which nothing can be done, so the plugin reads them as `Any` |
-| methods that a controller gets from a class of another module next to it | Odoo joins such classes at run time; to mypy they are apart |
 | the global `env` in scripts for `odoo shell` | the file does not define it; `# type: ignore` helps |
 | a check on modules of Enterprise | their code is closed; the rules are the same, but the plugin has not been run on it |
 

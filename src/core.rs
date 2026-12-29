@@ -27,6 +27,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::check::{Check, Finding, model_name};
 use crate::compared::Kinds;
+use crate::controllers;
 use crate::data;
 use crate::domain::{Place, wrong_key};
 use crate::field::{self, FieldType};
@@ -84,6 +85,8 @@ struct State {
     data: HashMap<String, Arc<data::Records>>,
     /// The files that may create other records, by module.
     makers: HashMap<String, Arc<Makers>>,
+    /// The classes that may be controllers, by module.
+    controllers: HashMap<String, Arc<Vec<controllers::Class>>>,
     /// Records that a module declares under the name of another one: the id, the module, the model.
     lent: Option<Arc<Lent>>,
 }
@@ -146,6 +149,7 @@ impl State {
             searches: None,
             data: HashMap::new(),
             makers: HashMap::new(),
+            controllers: HashMap::new(),
             lent: None,
             snapshot,
             views: HashMap::new(),
@@ -338,6 +342,7 @@ impl Core {
         };
         provided.vague.hash(hasher);
         self.is_partial(module.name()).hash(hasher);
+        self.controllers_below(module.name()).hash(hasher);
         self.parameters().hash(hasher);
         if let Some(view) = self.view(module.name()) {
             let taken_out = self.taken_out();
@@ -658,6 +663,34 @@ impl Core {
                 .chain(links.filter_map(|link| field::comodel(&link)))
                 .find(|parent| id.get(at + 1..) == Some(&parent.replace('.', "_")))
         })
+    }
+
+    /// The classes of a module that may be controllers.
+    fn own_controllers(&self, module: &ModuleRef<'_>) -> Arc<Vec<controllers::Class>> {
+        if let Some(known) = lock(&self.state).controllers.get(module.name()) {
+            return Arc::clone(known);
+        }
+        let found = Arc::new(controllers::read(module.name(), Path::new(module.path())));
+        let name = module.name().to_owned();
+        let mut state = lock(&self.state);
+        state.controllers.insert(name, Arc::clone(&found));
+        found
+    }
+
+    /// The classes of what a module depends on that may be controllers, in the order of loading;
+    /// nothing for a module without controllers.
+    fn controllers_below(&self, module: &str) -> Vec<controllers::Class> {
+        let snapshot = self.snapshot();
+        let own = snapshot.module(module);
+        let Some(view) = own
+            .filter(|own| !self.own_controllers(own).is_empty())
+            .and_then(|_| self.view(module))
+        else {
+            return Vec::new();
+        };
+        let below = view.modules().filter(|other| other.name() != module);
+        let found = below.map(|other| self.own_controllers(&other).to_vec());
+        found.flatten().collect()
     }
 
     /// Whether something that the module depends on is not here, so nobody can tell what is missing.
@@ -1574,6 +1607,12 @@ impl Core {
     }
 
     /// Whether a file asks if something with this name is there.
+    /// The full names of the classes that Odoo may join with the controllers of a module.
+    fn controllers(&self, module: &str) -> Vec<String> {
+        let found = self.controllers_below(module).into_iter();
+        found.map(|class| class.name).collect()
+    }
+
     /// The names of `super()` that may be absent; nothing when any of them may.
     fn optional_parents(&self, module: &str, path: &str) -> Option<BTreeSet<String>> {
         (!self.is_partial(module)).then(|| self.source(path).parents.clone())

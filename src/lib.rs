@@ -8,6 +8,7 @@
 
 mod check;
 mod compared;
+mod controllers;
 mod core;
 mod data;
 mod domain;

@@ -9,7 +9,8 @@ from collections.abc import Iterator
 from operator import is_ as is_same
 
 from mypy.errorcodes import ATTR_DEFINED, ErrorCode
-from mypy.mro import calculate_mro
+from mypy.mro import MroError, calculate_mro
+from mypy.mro import merge as merge_bases
 from mypy.nodes import (
     ARG_POS,
     ARG_STAR,
@@ -92,6 +93,9 @@ METADATA = "om_mypy"
 
 # Functions of Odoo that return a decorator and do not say so.
 RETURN_DECORATORS = frozenset({"ondelete", "route", "standalone", "tagged", "users"})
+
+# The modules of Odoo with the class of controllers.
+HTTP = ("odoo.http", "odoo.http.routing_map")
 
 # Attributes of every model that a model may compute in a property: Odoo only reads them.
 COMPUTED = ("_order", "_rec_names_search", "_table_query")
@@ -400,6 +404,7 @@ def prepare(types: Types, ctx: ClassDefContext) -> None:
     `cls.partner = …`.
     """
     _report_unloaded(ctx)
+    _join_controllers(types, ctx)
     assert isinstance(ctx.api, SemanticAnalyzer)
     open_parents(types, ctx.api, ctx.cls)
     open_domains(ctx.cls)
@@ -411,6 +416,38 @@ def prepare(types: Types, ctx: ClassDefContext) -> None:
             _prepare_decorated(types, ctx.cls.info, statement)
         elif isinstance(statement, FuncDef) and statement.arg_names[:1] == ["env"]:
             _prepare_sitemap(types, ctx.api, statement)
+
+
+def _join_controllers(types: Types, ctx: ClassDefContext) -> None:
+    """Puts under a controller the classes of other modules that extend the same one: Odoo makes
+    one class of them all, with the last loaded first."""
+    info = ctx.cls.info
+    try:
+        own = _written_mro(info)
+        extended = {one for one in own[1:] if _is_controller(one)}
+        if not extended:
+            return
+        module = types.core.module_of(info.module_name) or ""
+        found = [_info(ctx.api, name) for name in reversed(types.core.controllers(module))]
+        orders = [_written_mro(one) for one in found if one and one not in own]
+        orders = [one for one in orders if not extended.isdisjoint(one)]
+        ends = [one for one in orders if not any(one[0] in other[1:] for other in orders)]
+        info.mro = merge_bases([own, *ends, [info, *(one[0] for one in ends)]])
+    except MroError:
+        return
+    info.fallback_to_any = any(one.fallback_to_any for one in info.mro)
+    types.use(ctx.api.cur_mod_id, info.mro)
+
+
+def _written_mro(info: TypeInfo) -> list[TypeInfo]:
+    """The MRO without the classes that the plugin adds: Odoo joins the classes as written."""
+    bases = [one.type for one in info.bases]
+    return [info, *merge_bases([*map(_written_mro, bases), bases])]
+
+
+def _is_controller(info: TypeInfo) -> bool:
+    is_own = info.fullname.startswith("odoo.addons.")
+    return is_own and any(one.name == "Controller" for one in info.mro if one.module_name in HTTP)
 
 
 def _prepare_decorated(types: Types, info: TypeInfo, method: Decorator) -> None:

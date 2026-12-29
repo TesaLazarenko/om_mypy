@@ -130,7 +130,24 @@ def remove_module(project: Project) -> None:
     (project.root / "shop_far").rename(project.root.parent / "elsewhere")
 
 
+def part_controllers(project: Project) -> None:
+    """The class next to the controller of `shop_ext` extends another one."""
+    project.edit(
+        "shop/controllers/more.py", "class ShopMore(Shop)", "class ShopMore(http.Controller)"
+    )
+    project.edit("shop/controllers/more.py", "return super().shop(**kwargs)", 'return ""')
+
+
+def add_controller(project: Project) -> None:
+    """A new class gives what the controller of `shop_ext` lacks."""
+    text = "from .main import Shop\n\n\nclass New(Shop):\n    def _no_values(self): ...\n"
+    (project.root / "shop/controllers/new.py").write_text(text, encoding="utf-8")
+    project.edit("shop/controllers/__init__.py", "main, more", "main, more, new")
+
+
 CHANGES = [
+    part_controllers,
+    add_controller,
     change_field,
     change_method,
     change_body,
