@@ -77,7 +77,6 @@ class Types:
         )
         self.is_analyzing = False
         self.used: dict[str, set[str]] = {}
-        self.reported: dict[tuple[str, int, int, str], int] = {}
         self._written: tuple[MypyFile, Written] | None = None
         self._lookup = lookup
         self._models: dict[str, str | None] = {}
@@ -85,7 +84,6 @@ class Types:
 
     def forget(self) -> None:
         """Drops what older sources told."""
-        self.reported.clear()
         self._written = None
         self._models.clear()
         self._records.clear()

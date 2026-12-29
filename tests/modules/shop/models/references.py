@@ -46,6 +46,13 @@ class Referring(models.Model):
         self.env["ir.actions.act_window"]._for_xml_id("shop.page")
         self.env["ir.actions.act_window"]._for_xml_id("shop.open")
 
+    def _returned(self, name: str):
+        if name:
+            # ! Unknown XML id "shop.frist"; did you mean "shop.first"?  [odoo-xmlid]
+            return self.env.ref("shop.frist")
+        # ! Unknown XML id "shop.frist"; did you mean "shop.first"?  [odoo-xmlid]
+        return str(self.env.ref("shop.frist"))
+
     def _mixed(self):
         mixed = {"item": self.env.ref("shop.first"), "count": 1, "names": {"a": self, "b": 1}}
         # > shop.item

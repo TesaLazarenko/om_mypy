@@ -10,7 +10,7 @@ from collections.abc import Iterable, Iterator
 
 from mypy.checker import TypeChecker
 from mypy.checkmember import analyze_member_access
-from mypy.errorcodes import ATTR_DEFINED
+from mypy.errorcodes import ATTR_DEFINED, ErrorCode
 from mypy.messages import format_type
 from mypy.nodes import (
     ARG_POS,
@@ -119,14 +119,26 @@ class Place:
         self.makes_new = False  # Whether the values are for `new`.
 
     def fail(self, code: str, message: str, place: Context) -> None:
-        """Reports once: for `x in y` mypy reads `x` again with more watchers of errors, and takes
-        any message for a sign that `in` does not work, although it has shown it already."""
-        depth = len([*self.api.errors.get_watchers()])
-        key = (self.file, place.line, place.column, message)
-        if self.types.reported.setdefault(key, depth) < depth:
-            return
-        self.types.reported[key] = depth
-        self.api.fail(message, place, code=CODES[code])
+        """Reports once: for `x in y` mypy reads `x` again with one more watcher of errors, and
+        takes any message for a sign that `in` does not work, although it has shown it already.
+
+        A message that mypy has dropped is not shown yet: it reads `return f(x)` twice, and keeps
+        what it has found first only when the second time finds something too.
+        """
+        if not self._is_shown(CODES[code], message, place.line):
+            self.api.fail(message, place, code=CODES[code])
+
+    def _is_shown(self, code: ErrorCode, message: str, line: int) -> bool:
+        """Whether the message is among the errors of the file or of a watcher, or is ignored."""
+        errors = self.api.errors
+        if code.code in errors.used_ignored_lines[errors.file][line]:
+            return True
+        shown = [*errors.error_info_map.get(errors.file, [])]
+        for watcher in errors.get_watchers():
+            if watcher._filtered is None and watcher._filter and watcher.has_new_errors():
+                return True  # It keeps no messages, and one more tells it nothing.
+            shown += watcher._filtered or []
+        return any(one.line == line and one.message == message for one in shown)
 
     def kind(self, expression: Expression) -> ProperType | None:
         """The type that mypy has already found."""
@@ -739,6 +751,12 @@ def _check_columns(place: Place, model: str, ctx: MethodContext) -> None:
             [(_, _, error)] = place.types.core.group(place.module, model, [column])
             if error and not place.types.core.is_asked(place.api.path, column):
                 place.fail("odoo-field", error, expression)
+
+
+def _check_column(place: Place, model: str, column: str, expression: Context) -> None:
+    [(_, _, error)] = place.types.core.group(place.module, model, [column])
+    if error and not place.types.core.is_asked(place.api.path, column):
+        place.fail(error[0], error[1], expression)
 
 
 def _check_domain(place: Place, model: str, method: str, expression: Expression) -> None:

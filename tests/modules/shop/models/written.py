@@ -89,6 +89,15 @@ class Order(models.Model):
         # ! "won" is not a key of the selection "state" (draft, sold)  [odoo-value]
         return [order for order in self if order.state not in ["won"]]
 
+    def _keys_of_many(self):
+        # ! "won" is not a key of the selection "state" (draft, sold)  [odoo-value]
+        if self.env.user and any(order.state not in ("draft", "won") for order in self):
+            return True
+
+    def _ignored(self):
+        if self.state in ("draft", "won"):  # type: ignore[odoo-value]
+            return True
+
     def _commands(self, days: list[str]):
         # ! Odoo model "shop.order.line" has no field "nope"  [odoo-field]
         self.write({"line_ids": [(0, 0, {"nope": day}) for day in days]})
