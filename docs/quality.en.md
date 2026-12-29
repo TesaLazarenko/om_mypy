@@ -58,13 +58,14 @@ What is there:
 - tests on Odoo 17, 18, 19 and 20, in the usual and the strict mode; after each of 25 kinds of changes the cache gives the
   same answer as a clean run;
 - the standard modules of four versions and 763 modules of OCA for 18.0 were checked in full without a crash;
+- the same tests pass on GitHub after every push, and every release tests the ready packages for Linux on x86-64 and ARM;
 - the limits are described in [how-it-works.en.md](how-it-works.en.md), the speed in
   [performance.en.md](performance.en.md).
 
 What is still missing:
 
-- the version is 0.1.0: there has been no release, and no wide use either;
-- the tests on Odoo 17–20 are set up for every push and every release, but have not run on GitHub yet;
+- 0.1.0 is the first release, there has been no wide use yet;
+- ready packages are only for Linux, the plugin has not been tested on macOS;
 - the plugin has not been tried on modules of Enterprise and in PyCharm;
 - a known case of the cache: if a module does not import its own directory `models` while another module imports a file of
   it, an old message may stay after a change. Removing `.mypy_cache` helps.
@@ -103,4 +104,4 @@ The first three rows and the memory of `odoo_typing` were measured earlier on th
 A part of the difference may come from the version of mypy.
 
 `om_mypy` is faster when there are several cores, and it sees data files. `odoo_typing` needs less memory, is sometimes
-faster on one core and installs without a build.
+faster on one core and installs without a build not only on Linux.
