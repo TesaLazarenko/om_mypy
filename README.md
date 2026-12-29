@@ -43,7 +43,7 @@ sale_order.py:19: error: Odoo model "res.partner" has no attribute "emial"; did 
 | `attr-defined` | у моделі немає такого поля чи методу |
 | `odoo-model` | моделі не існує або Odoo не завантажує файл із її класом чи завантажує його запізно |
 | `odoo-depends` | модель або запис з XML id належить модулю, якого немає серед залежностей |
-| `odoo-field` | хибна назва поля в рядку: `related`, `depends`, `constrains`, `onchange`, `_order`, `mapped`, `create`, `write`…; невідомий параметр поля: `fields.Char(requierd=True)`; стовпець в обмеженні SQL; `search_default_…` без такого фільтра |
+| `odoo-field` | хибна назва поля в рядку: `related`, `depends`, `constrains`, `onchange`, `_order`, `mapped`, `create`, `write`…; невідомий параметр поля: `fields.Char(requierd=True)`; стовпець в обмеженні SQL; `search_default_…` без такого фільтра; ключ рядка, якого не читав `read` |
 | `odoo-method` | хибна назва методу в `compute`, `inverse`, `search`, `selection`, `group_expand` |
 | `odoo-domain` | умова домену, яка не спрацює: оператор, шлях, поле без пошуку, id запису іншої моделі, значення не того типу |
 | `odoo-value` | поле не приймає такого значення, id належить запису іншої моделі, у `Selection` немає такого ключа, а в Odoo – такого `ondelete`, `aggregator` чи функції `_read_group` |

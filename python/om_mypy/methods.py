@@ -45,7 +45,7 @@ from mypy.plugin import (
     MethodContext,
     MethodSigContext,
 )
-from mypy.subtypes import is_subtype
+from mypy.subtypes import is_same_type, is_subtype
 from mypy.types import (
     AnyType,
     CallableType,
@@ -282,10 +282,31 @@ def _first(args: list[list[Expression]]) -> Expression | None:
 def mixed(types: Types, ctx: MethodContext) -> Type:
     """What a collection of different things gives: for mypy it holds `object`, the only type that
     they share, and nothing could be done with it."""
+    if known := _read_value(types, ctx):
+        return known
     is_mixed = any(_is_object(one) for one in flatten(ctx.default_return_type))
     if is_mixed and (kind := _kept(types, ctx)):
         return kind
     return _without_object(ctx.default_return_type, 2)
+
+
+def _read_value(types: Types, ctx: MethodContext) -> Type | None:
+    """What `row["name"]` gives in a row of `read`."""
+    row = get_proper_type(ctx.type)
+    key = ctx.args[0][0] if ctx.args and ctx.args[0] else None
+    if not isinstance(row, Instance) or not row.extra_attrs or not isinstance(key, StrExpr):
+        return None
+    place = Place(types, ctx.api)
+    if place.written.is_key_written(key.value):
+        return None
+    kinds = row.extra_attrs.attrs
+    if found := kinds.get(f"[{key.value}]"):
+        return found
+    context = ctx.context
+    if isinstance(context, IndexExpr) and not place.written.may_get_keys(context.base):
+        names = ", ".join(name.strip("[]") for name in kinds)
+        place.fail("odoo-field", f'"{key.value}" is not among the fields read: {names}', key)
+    return None
 
 
 def _kept(types: Types, ctx: MethodContext) -> Type | None:
@@ -607,6 +628,8 @@ def result(types: Types, name: str, ctx: MethodContext) -> Type:
         return _mapped(place, model, name, receiver, ctx)
     if name == "_read_group" and model:
         return _groups(place, model, receiver, ctx)
+    if name in ("read", "search_read") and model and _gives_rows(types, default):
+        return types.generic("builtins.list", _row(place, model, ctx))
     known = types.core.result_of(name)
     is_flag = known == "true" and get_proper_type(default) == types.named("bool")
     if not known or not (is_flag or _is_loose(types, default)):
@@ -714,6 +737,43 @@ def _groups(place: Place, model: str, receiver: ProperType, ctx: MethodContext) 
     if not items or not isinstance(fallback, Instance):
         return default
     return types.generic("builtins.list", TupleType(items, fallback))
+
+
+def _gives_rows(types: Types, kind: Type) -> bool:
+    """Whether a method is declared to give a list of any dicts, or not declared."""
+    proper = get_proper_type(kind)
+    if isinstance(proper, AnyType):
+        return True
+    rows = types.generic("builtins.list", types.row([]))
+    return is_same_type(proper, rows)
+
+
+def _row(place: Place, model: str, ctx: MethodContext) -> Type:
+    """A row with the fields that a call lists."""
+    types = place.types
+    given = _passed(ctx, "fields")
+    names = [text for one in given for text, _ in place.texts(one)]
+    is_whole = all(
+        isinstance(one, (ListExpr, TupleExpr)) and len(place.texts(one)) == len(one.items)
+        for one in given
+    )
+    if not names or not is_whole:
+        return types.row([])
+    calls = zip(ctx.callee_arg_names, ctx.arg_names, ctx.args, strict=True)
+    loads = [
+        value
+        for formal, called, values in calls
+        for name, value in zip(called, values, strict=True)
+        if "load" in (formal, name)
+    ]
+    load = _plain(loads[0]) if loads else "_classic_read"
+    return types.row(types.core.row(place.module, model, names, load=_load(load)))
+
+
+def _load(load: object) -> str:
+    if load is ...:
+        return "unclear"
+    return "names" if load == "_classic_read" else "ids"
 
 
 def _passed(ctx: MethodContext, name: str) -> list[Expression]:

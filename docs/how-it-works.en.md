@@ -67,6 +67,11 @@ several values: mypy knows the type of the first one only.
 **Functions in fields.** In `default=lambda self: …`, `domain=lambda self: …` and `selection=lambda self: …` `self` is a
 record of the model that declares the field, so the body of the function is checked like a method.
 
+**Rows of `read`.** `read` and `search_read` give ordinary dicts, but the plugin remembers the fields in the list:
+`row["name"]` has the type of the field, and a key that was not read is a mistake. A many2one reads as
+`tuple[int, str] | Any`: it may be empty, but code mostly knows that it is not. Keys that the file itself writes are not
+checked.
+
 **XML ids.** `src/data.rs` reads the files in `data` and `demo` of the manifest of a module when somebody refers to its
 records. So `env.ref("base.main_company")` gives records of `res.company`. With `raise_if_not_found=False` the type has
 `None` only if the module of the record is not among the dependencies. An unknown id with this parameter is a mistake

@@ -31,6 +31,7 @@ from . import (
     read_ids,
     reads,
     references,
+    rows,
     searched,
     tables,
     twice,

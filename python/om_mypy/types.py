@@ -12,6 +12,7 @@ from mypy.options import Options
 from mypy.subtypes import is_subtype
 from mypy.types import (
     AnyType,
+    ExtraAttrs,
     Instance,
     LiteralType,
     NoneType,
@@ -127,6 +128,13 @@ class Types:
         """The type behind a name that the core uses."""
         if name == "ids":
             return self.generic("builtins.list", self.named("int"))
+        if name == "pair":  # A many2one as `read` gives it.
+            fallback = self.generic("builtins.tuple", any_type())
+            items: list[Type] = [self.named("int"), self.named("str")]
+            return TupleType(items, fallback) if isinstance(fallback, Instance) else any_type()
+        if name == "false":  # The empty value of Odoo.
+            flag = self.named("bool")
+            return LiteralType(False, flag) if isinstance(flag, Instance) else any_type()
         if name == "true":  # Suits both `bool` and `Literal[True]`; a variable with it is a `bool`.
             flag = self.named("bool")
             if isinstance(flag, Instance):
@@ -249,6 +257,18 @@ class Types:
             return self.optional([self.named("model")])
         value = self.named(field.value)
         return self.optional([value]) if field.is_optional else value
+
+    def row(self, keys: list[tuple[str, list[str]]]) -> ProperType:
+        """A dict with known keys; it stays an ordinary `dict[str, Any]`, which code may change.
+        No attribute has such a name as `[key]`."""
+        kind = self.generic("builtins.dict", self.named("str"), any_type())
+        if isinstance(kind, Instance) and keys:
+            kinds: dict[str, Type] = {
+                f"[{key}]": UnionType.make_union([self.named(name) for name in names])
+                for key, names in keys
+            }
+            kind.extra_attrs = ExtraAttrs(kinds)
+        return kind
 
     def optional(self, items: list[Type]) -> Type:
         """The types with `False`, the empty value of Odoo."""

@@ -83,6 +83,9 @@ class Core:
     def check_domain(
         self, module: str, model: str, method: str, terms: list[object]
     ) -> list[str]: ...
+    def row(
+        self, module: str, model: str, names: list[str], load: str
+    ) -> list[tuple[str, list[str]]]: ...
     def compared_error(
         self,
         place: tuple[str, str, str],

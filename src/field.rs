@@ -62,6 +62,30 @@ impl FieldType {
     }
 }
 
+impl FieldType {
+    /// The types that `read` gives. An empty many2one gives `False`, but code mostly knows that it
+    /// is not empty, so there `any` stands for it.
+    pub(crate) fn read(&self, load: &str) -> Vec<&'static str> {
+        let value = match (self.kind.as_str(), self.value) {
+            ("many2one", _) => match load {
+                "names" => return vec!["pair", "any"],
+                "ids" => return vec!["int", "any"],
+                _ => "any",
+            },
+            ("one2many" | "many2many", _) => "ids",
+            ("reference", _) => "str",
+            // The context decides whether it is the content or its size.
+            (_, "bytes" | "BinaryValue") => "any",
+            (_, value) => value,
+        };
+        if self.is_optional && value != "any" {
+            vec![value, "false"]
+        } else {
+            vec![value]
+        }
+    }
+}
+
 /// What Odoo converts to the value of the field.
 fn accepts(value: &str) -> Vec<&'static str> {
     match value {

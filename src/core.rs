@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
+use std::iter;
 use std::num::NonZero;
 use std::os::unix::fs::MetadataExt;
 use std::panic::resume_unwind;
@@ -1612,6 +1613,24 @@ impl Core {
             }
             _ => Vec::new(),
         }
+    }
+
+    /// The keys of a row of `read` and the types of what they hold.
+    fn row(
+        &self,
+        module: &str,
+        model: &str,
+        names: Vec<String>,
+        load: &str,
+    ) -> Vec<(String, Vec<&'static str>)> {
+        let others = names.into_iter().filter(|name| name != "id");
+        let read = |name: String| {
+            let field = self.path(module, model, &name).0;
+            (name, field.map_or(vec!["any"], |field| field.read(load)))
+        };
+        iter::once(("id".to_owned(), vec!["int"]))
+            .chain(others.map(read))
+            .collect()
     }
 
     /// What is wrong with the types of the value that a term of a domain compares a field with.

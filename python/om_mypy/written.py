@@ -88,6 +88,8 @@ class Written:
         self._given: set[Node] = set()
         self._loops: dict[Node, list[Node]] = {}
         self._removed: dict[Node, set[str]] = {}
+        self._keys: set[str] = set()
+        self._refilled: set[Node] = set()
         body = Block(tree.defs)
         self._read(body)
         names = NameAndMemberCollector()
@@ -172,6 +174,14 @@ class Written:
         node = _local(expression)
         return node is not None and len(self._assigned.get(node, [])) > 1
 
+    def is_key_written(self, key: str) -> bool:
+        """Whether the file puts something under the key into any dict."""
+        return key in self._keys
+
+    def may_get_keys(self, expression: Expression) -> bool:
+        """Whether the dict in a variable gets keys that only running code knows."""
+        return _local(expression) in self._refilled
+
     def _is_plain(self, node: Node) -> bool:
         return len(self._assigned.get(node, [])) == 1 and node not in self._unclear
 
@@ -180,6 +190,7 @@ class Written:
             if isinstance(statement, AssignmentStmt):
                 self._assign(statement)
             elif isinstance(statement, OperatorAssignmentStmt):
+                self._write_key(statement.lvalue)
                 if node := _local(statement.lvalue):
                     self._added.setdefault(node, []).append((statement.line, statement.rvalue))
             elif isinstance(statement, DelStmt) and isinstance(statement.expr, IndexExpr):
@@ -205,6 +216,7 @@ class Written:
             if isinstance(target, (TupleExpr, ListExpr)):
                 self._forget(target)
             self._values[id(target)] = statement.rvalue
+            self._write_key(target)
             if node := _local(target):
                 self._targets[node] = (target.line, target.column)
                 self._assigned.setdefault(node, []).append((statement.line, statement.rvalue))
@@ -219,6 +231,8 @@ class Written:
         if not isinstance(call, CallExpr) or not isinstance(callee, MemberExpr):
             return
         node = _local(callee.expr)
+        if callee.name in ("setdefault", "update"):
+            self._write_keys(callee.expr, call)
         if node is None:
             return
         items = self._items.setdefault(node, [])
@@ -235,6 +249,27 @@ class Written:
         elif callee.name in ("append", "extend") and len(call.args) == 1:
             value = ListExpr(call.args) if callee.name == "append" else call.args[0]
             self._added.setdefault(node, []).append((statement.line, value))
+
+    def _write_key(self, target: Expression) -> None:
+        if not isinstance(target, IndexExpr):
+            return
+        if isinstance(target.index, StrExpr):
+            self._keys.add(target.index.value)
+        elif node := _local(target.base):
+            self._refilled.add(node)
+
+    def _write_keys(self, owner: Expression, call: CallExpr) -> None:
+        for name, value in zip(call.arg_names, call.args, strict=True):
+            if name is not None:
+                self._keys.add(name)
+            elif isinstance(value, StrExpr):
+                self._keys.add(value.value)
+            elif isinstance(value, DictExpr) and all(
+                isinstance(key, StrExpr) for key, _ in value.items
+            ):
+                self._keys.update(key.value for key, _ in value.items if isinstance(key, StrExpr))
+            elif node := _local(owner):
+                self._refilled.add(node)
 
     def _loop(self, statement: ForStmt) -> None:
         self._forget(statement.index)
