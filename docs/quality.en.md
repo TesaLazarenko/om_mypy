@@ -64,7 +64,7 @@ What is there:
 What is still missing:
 
 - the version is 0.1.0: there has been no release, and no wide use either;
-- automatic checks run only for a release, and without the tests on a real Odoo, which need its sources;
+- the tests on Odoo 17–20 are set up for every push and every release, but have not run on GitHub yet;
 - the plugin has not been tried on modules of Enterprise and in PyCharm;
 - a known case of the cache: if a module does not import its own directory `models` while another module imports a file of
   it, an old message may stay after a change. Removing `.mypy_cache` helps.

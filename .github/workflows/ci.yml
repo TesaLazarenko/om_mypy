@@ -1,0 +1,43 @@
+# Copyright 2026 Taras Shabaranskyi
+# SPDX-License-Identifier: Apache-2.0
+
+# Checks every push to main and every pull request on the sources of Odoo 17.0 … 20.0.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    uses: ./.github/workflows/check.yml
+
+  test:
+    name: tests, Python ${{ matrix.python }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.14"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - run: rustup toolchain install
+      - run: .github/odoo.sh "$RUNNER_TEMP/odoo"
+      - run: uv run --python "$PYTHON" --with pytest-xdist pytest -n auto
+        env:
+          PYTHON: ${{ matrix.python }}
+          OM_MYPY_ODOO_SOURCES: ${{ runner.temp }}/odoo

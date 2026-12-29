@@ -1,0 +1,46 @@
+# Copyright 2026 Taras Shabaranskyi
+# SPDX-License-Identifier: Apache-2.0
+
+# Formatting, lints, types and the tests of Rust; the other workflows call it.
+name: Check
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: lints
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - run: uv run ruff format --check
+      - run: uv run ruff check
+      - run: uv run mypy python
+      - run: uv run pylint python tests
+      - name: Install cargo-about
+        env:
+          NAME: cargo-about-0.9.3-x86_64-unknown-linux-musl
+          SUM: 3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLO "https://github.com/EmbarkStudios/cargo-about/releases/download/0.9.3/$NAME.tar.gz"
+          echo "$SUM  $NAME.tar.gz" | sha256sum --check
+          tar xzf "$NAME.tar.gz"
+          echo "$RUNNER_TEMP/$NAME" >> "$GITHUB_PATH"
+      - name: LICENSE-THIRD-PARTY lists the crates of Cargo.lock
+        run: |
+          cargo about generate --locked --fail -c about.toml about.hbs -o LICENSE-THIRD-PARTY
+          git diff --exit-code LICENSE-THIRD-PARTY

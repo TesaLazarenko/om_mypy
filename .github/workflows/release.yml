@@ -17,14 +17,14 @@ env:
   MATURIN: maturin[zig]==1.17.1
 
 jobs:
-  check:
+  version:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: The tag names the version of the package
+      - name: The tag and the changes name the version of the package
         if: github.ref_type == 'tag'
         run: |
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
@@ -32,35 +32,15 @@ jobs:
             echo "::error::The tag is $GITHUB_REF_NAME, but Cargo.toml has the version $version"
             exit 1
           fi
-      - run: rustup toolchain install
-      - run: cargo fmt --check
-      - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo test --locked
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          enable-cache: false
-      - run: uv run ruff format --check
-      - run: uv run ruff check
-      - run: uv run mypy python
-      - name: Install cargo-about
-        env:
-          NAME: cargo-about-0.9.3-x86_64-unknown-linux-musl
-          SUM: 3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4
-        run: |
-          cd "$RUNNER_TEMP"
-          curl -fsSLO "https://github.com/EmbarkStudios/cargo-about/releases/download/0.9.3/$NAME.tar.gz"
-          echo "$SUM  $NAME.tar.gz" | sha256sum --check
-          tar xzf "$NAME.tar.gz"
-          echo "$RUNNER_TEMP/$NAME" >> "$GITHUB_PATH"
-      - name: LICENSE-THIRD-PARTY lists the crates of Cargo.lock
-        run: |
-          cargo about generate --locked --fail -c about.toml about.hbs -o LICENSE-THIRD-PARTY
-          git diff --exit-code LICENSE-THIRD-PARTY
+          grep -qxF "## $version" CHANGELOG.en.md
+
+  check:
+    uses: ./.github/workflows/check.yml
 
   package:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -86,18 +66,12 @@ jobs:
           enable-cache: false
       - run: rustup toolchain install && rustup target add ${{ matrix.targets }}
       - run: uvx --from "$MATURIN" maturin build --release --locked --out dist ${{ matrix.options }}
-      - name: Get the sources of Odoo for the tests
-        run: |
-          for version in 17.0 18.0 19.0 20.0; do
-            git clone --quiet --depth 1 --branch "$version" --filter=blob:none --sparse \
-              https://github.com/odoo/odoo.git "$RUNNER_TEMP/odoo/$version"
-            git -C "$RUNNER_TEMP/odoo/$version" sparse-checkout set odoo
-          done
+      - run: .github/odoo.sh "$RUNNER_TEMP/odoo"
       - name: Test on the oldest and the newest Python
         run: |
           for version in 3.10 3.14; do
             OM_MYPY_ODOO_SOURCES="$RUNNER_TEMP/odoo" uv run --no-project --isolated \
-              --python "$version" --with dist/*.whl --with pytest pytest
+              --python "$version" --with dist/*.whl --with pytest --with pytest-xdist pytest -n auto
           done
       - name: Pack the sources
         if: matrix.name == 'linux-x86_64'
@@ -110,17 +84,23 @@ jobs:
 
   release:
     if: github.ref_type == 'tag'
-    needs: [check, package]
+    needs: [version, check, package]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: dist
           merge-multiple: true
-      - run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes
+      - run: |
+          awk -v version="## ${GITHUB_REF_NAME#v}" '$0 == version {on = 1; next} /^## / {on = 0} on' \
+            CHANGELOG.en.md > "$RUNNER_TEMP/notes.md"
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --notes-file "$RUNNER_TEMP/notes.md"
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
