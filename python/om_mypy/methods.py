@@ -50,6 +50,7 @@ from mypy.types import (
     FunctionLike,
     Instance,
     LiteralType,
+    NoneType,
     Overloaded,
     ProperType,
     TupleType,
@@ -63,6 +64,7 @@ from om_mypy._native import FieldType
 from om_mypy.classes import CODES, own_classes
 from om_mypy.types import BASES, Types, any_type, flatten
 
+DATE = "datetime.date"
 VALUES = frozenset({"copy", "copy_data", "create", "new", "update", "write"})
 DOMAINS = frozenset(
     {
@@ -99,7 +101,7 @@ COLUMNS = ("groupby", "grouping_sets", "aggregates", "fields")
 # A column of the old `read_group`: `amount`, `amount:sum`, `total:sum(amount)`.
 OLD_COLUMN = re.compile(r"(\w+)(?::\w+(?:\((\w+)\))?)?")
 LAMBDAS = frozenset({"filtered", "grouped", "mapped", "sorted"})
-SIGNATURES = LAMBDAS | DOMAINS | VALUES | {"browse"}
+SIGNATURES = LAMBDAS | DOMAINS | VALUES | {"browse", "read"}
 # Where calls take a list of fields.
 FIELD_LISTS = {"read": 0, "fetch": 0, "search_read": 1, "search_fetch": 1}
 
@@ -114,6 +116,7 @@ class Place:
         self.file = api.tree.fullname
         self.module = types.viewer(self.file)
         self.written = types.written(api.tree)
+        self.makes_new = False  # Whether the values are for `new`.
 
     def fail(self, code: str, message: str, place: Context) -> None:
         """Reports once: for `x in y` mypy reads `x` again with more watchers of errors, and takes
@@ -273,15 +276,34 @@ def _check_id(place: Place, ctx: MethodContext, wanted: str, *, is_sure: bool) -
 
 
 def converted(ctx: MethodContext) -> Type:
-    """`fields.Date.to_date("2026-01-31")`: only an empty value converts to nothing."""
+    """`fields.Date.to_date("2026-01-31")`: only an empty value converts to nothing. When the type
+    does not tell whether the value is empty, neither does the result."""
     default = get_proper_type(ctx.default_return_type)
     if not isinstance(default, UnionType) or not ctx.args or not ctx.args[0]:
         return ctx.default_return_type
-    value, kind = ctx.args[0][0], get_proper_type(ctx.arg_types[0][0])
-    is_date = isinstance(kind, Instance) and kind.type.has_base("datetime.date")
-    if not is_date and not (isinstance(value, StrExpr) and value.value):
+    value, kinds = ctx.args[0][0], flatten(ctx.arg_types[0][0])
+    if any(_may_be_empty(kind) for kind in kinds) or (
+        isinstance(value, StrExpr) and not value.value
+    ):
         return ctx.default_return_type
-    return UnionType.make_union([one for one in flatten(default) if isinstance(one, Instance)])
+    found: list[Type] = [one for one in flatten(default) if isinstance(one, Instance)]
+    is_date = all(isinstance(one, Instance) and one.type.has_base(DATE) for one in kinds)
+    if not is_date and not isinstance(value, StrExpr):
+        found.append(any_type())
+    return UnionType.make_union(found)
+
+
+def _may_be_empty(kind: ProperType) -> bool:
+    """Whether the type names an empty value: `None`, `False` or any `bool`."""
+    if isinstance(kind, LiteralType):
+        return not kind.value
+    is_flag = isinstance(kind, Instance) and kind.type.fullname == "builtins.bool"
+    return is_flag or isinstance(kind, NoneType)
+
+
+def command(_: MethodContext) -> Type:
+    """`Command.create({…})`. Lists of commands mix them with tuples: `(4, record.id)`."""
+    return any_type()
 
 
 def registry_item(types: Types, ctx: MethodContext) -> Type:
@@ -342,8 +364,13 @@ def attribute(types: Types, owner: str, name: str, ctx: AttributeContext) -> Typ
     default = ctx.default_attr_type
     if not isinstance(receiver, Instance):
         return default
+    at = ctx.context
+    if name == "id" and types.core.is_new_id(place.api.path, (at.line, at.column, name)):
+        return any_type()  # Before a record is saved its id is a `NewId`.
     model = types.model_of(receiver.type.fullname)
     symbol = receiver.type.get(name)
+    if name == "_name":
+        return types.named("str")
     if model is None:
         return default
     if name == "display_name" and types.core.field(place.module, model, name) is None:
@@ -351,8 +378,6 @@ def attribute(types: Types, owner: str, name: str, ctx: AttributeContext) -> Typ
     if symbol is None:
         return _missing(place, model, name, ctx)
     own = own_classes(receiver.type, name, place.receiver(receiver))
-    if name == "_name":
-        return types.named("str")
     node = symbol.node
     is_open = isinstance(node, Var) and isinstance(get_proper_type(node.type), AnyType)
     if not is_open and owner not in BASES:
@@ -453,6 +478,13 @@ def signature(types: Types, name: str, ctx: MethodSigContext) -> FunctionLike:
         values = types.generic("builtins.dict", types.named("str"), any_type())
         wide = UnionType.make_union([first, values])
         return default.copy_modified(arg_types=[wide, *default.arg_types[1:]])
+    if name == "read":
+        # `load=False` or `load=None` gives ids alone, although Odoo 19 and 20 want a text.
+        kinds = [
+            any_type() if name == "load" else kind
+            for name, kind in zip(default.arg_names, default.arg_types, strict=True)
+        ]
+        return default.copy_modified(arg_types=kinds)
     if name == "browse":
         # Nothing gives no records.
         ids = UnionType.make_union([types.optional([first]), types.named("none")])
@@ -465,7 +497,7 @@ def signature(types: Types, name: str, ctx: MethodSigContext) -> FunctionLike:
     written = ctx.args[0][0]
     if isinstance(written, LambdaExpr) and written.arg_kinds[:1] == [ARG_POS]:
         # Any truth value will do, and further parameters only keep values of the loop around.
-        kinds: list[Type] = [place.receiver(ctx.type)]
+        kinds = [place.receiver(ctx.type)]
         kinds += [any_type()] * (len(written.arg_kinds) - 1)
         function = CallableType(
             kinds,
@@ -623,6 +655,7 @@ def _passed(ctx: MethodContext, name: str) -> list[Expression]:
 def _check_call(place: Place, model: str, name: str, ctx: MethodContext) -> None:
     """Checks the names of fields that a call passes as texts."""
     first = ctx.args[0] if ctx.args else []
+    place.makes_new = name == "new"
     for expression in first if name in VALUES else []:
         check_values(place, model, expression, expression.line)
         for key, value in place.written.given_items(expression, expression.line):
@@ -823,12 +856,20 @@ def _check_value(place: Place, model: str, key: StrExpr, value: Expression) -> N
     elif field.comodel:
         _check_ids(place, field.comodel, value)
     kind = place.kind(value)
+    if place.makes_new and field.kind == "many2one" and field.comodel and _is_dict(kind):
+        # `new({"partner_id": {"name": "x"}})`: the record it leads to is a new one too.
+        check_values(place, field.comodel, value, value.line)
+        return
     if isinstance(kind, Overloaded):
         return  # `cls.uid`: a property with a setter read from the class.
     if isinstance(value, StrExpr) and field.value in ("int", "float") and _is_number(value.value):
         return  # Odoo converts the text.
     if kind and not types.may_take(place.file, field, kind):
         _refuse(place, model, key.value, field, kind, value)
+
+
+def _is_dict(kind: ProperType | None) -> bool:
+    return isinstance(kind, Instance) and kind.type.fullname == "builtins.dict"
 
 
 def _is_number(text: str) -> bool:

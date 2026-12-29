@@ -12,6 +12,12 @@ class Item(models.Model):
         reveal_type(self)
         # > int
         reveal_type(self.id)
+        # > Any
+        reveal_type(self.parent_id.id.origin or self.id.ref)
+        # ! "int" has no attribute "original"  [attr-defined]
+        self.id.original
+        if self.id.origin:
+            self.search([("id", "!=", self.id.origin)])
         # > list[int]
         reveal_type(self.ids)
         # > str | Literal[False]
@@ -112,3 +118,8 @@ class Item(models.Model):
         # ! Odoo model "shop.far" belongs to the module "shop_far", which is not among the dependencies of "shop"  [odoo-depends]
         self.env["shop.far"]
         return _("Done")
+
+    def _any_records(self, record: models.BaseModel):
+        # > str
+        reveal_type(record._name)
+        self.env[record._name].browse(record.ids)

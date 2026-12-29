@@ -35,6 +35,7 @@ from om_mypy.types import BASES, ENVIRONMENTS, Types
 
 PRI_LOW = 20
 CONVERSIONS = ("from_string", "to_date", "to_datetime", "to_string")
+COMMANDS = ("odoo.fields.Command", "odoo.orm.commands.Command")
 ROUTES = ("odoo.http.route", "odoo.http.routing_map.route")
 # Classes that give attributes by names that only running code knows.
 OPEN = (
@@ -132,6 +133,8 @@ class OdooPlugin(Plugin):
     ) -> Callable[[ClassDefContext], None] | None:
         if fullname in OPEN:
             return classes.open_class
+        if fullname == "odoo.tools.misc.frozendict":
+            return classes.base_frozendict
         if self.core.attributes(fullname):
             return partial(classes.add_attributes, self.types)
         if fullname.startswith("odoo.addons."):
@@ -213,6 +216,8 @@ class OdooPlugin(Plugin):
             return partial(methods.registry_item, self.types)
         if name in CONVERSIONS and owner.startswith(FIELDS):
             return methods.converted
+        if owner in COMMANDS:
+            return methods.command
         if self._is_model(owner):
             return partial(methods.result, self.types, name)
         return partial(methods.other_result, self.types)

@@ -22,6 +22,8 @@ pub(crate) struct Source {
     /// The texts that attributes are set to or compared with: `order.state = "draft"`,
     /// `order.state in ("draft", "sent")`.
     pub(crate) keys: HashMap<Spot, Vec<String>>,
+    /// Where the file reads what only the id of a new record has: `record.id.origin`.
+    pub(crate) new_ids: HashSet<Spot>,
     /// Where a key leaves the variable of a dict, and the key: `vals.pop("name")`.
     pub(crate) popped: Vec<Spot>,
     /// The XML ids that the file refers to.
@@ -262,6 +264,14 @@ impl<'a> Visitor<'a> for Reader {
     fn visit_expr(&mut self, expression: &'a Expr) {
         match expression {
             Expr::Compare(compare) => self.compare(compare),
+            Expr::Attribute(part) if matches!(part.attr.as_str(), "origin" | "ref") => {
+                if let Expr::Attribute(id) = &*part.value
+                    && id.attr.as_str() == "id"
+                {
+                    let spot = self.spot(id.range.start(), "id");
+                    self.found.new_ids.insert(spot);
+                }
+            }
             Expr::Call(call) => {
                 self.pop(call);
                 let name = match &*call.func {

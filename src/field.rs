@@ -47,6 +47,8 @@ impl FieldType {
             keys: keys(field),
             accepts: if value == "BinaryValue" && field.name() == "raw" {
                 vec!["BinaryValue", "bytes", "str", "bool", "none"]
+            } else if field.kind() == "many2one_reference" {
+                vec!["int", "model", "empty", "none"]
             } else {
                 accepts(value)
             },

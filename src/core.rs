@@ -1315,6 +1315,12 @@ impl Core {
         })
     }
 
+    /// Whether a file takes the id for that of a new record: `record.id.origin`.
+    #[expect(clippy::needless_pass_by_value, reason = "Python gives the place away")]
+    fn is_new_id(&self, path: &str, spot: Spot) -> bool {
+        self.source(path).new_ids.contains(&spot)
+    }
+
     /// Names with types that Odoo puts on a class of its own.
     #[staticmethod]
     fn attributes(class: &str) -> Vec<(&'static str, &'static str)> {

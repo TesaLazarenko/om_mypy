@@ -9,6 +9,7 @@ from collections.abc import Iterator
 from operator import is_ as is_same
 
 from mypy.errorcodes import ATTR_DEFINED, ErrorCode
+from mypy.mro import calculate_mro
 from mypy.nodes import (
     ARG_POS,
     ARG_STAR,
@@ -109,6 +110,20 @@ def set_bases(types: Types, ctx: ClassDefContext) -> None:
     info.mro = merge(info, infos, info.mro[1:])
     info.fallback_to_any = any(one.fallback_to_any for one in info.mro)
     types.use(ctx.api.cur_mod_id, info.mro)
+
+
+def base_frozendict(ctx: ClassDefContext) -> None:
+    """`frozendict` of Odoo 20 is a function in the form of a class: it gives a mapping proxy."""
+    info = ctx.cls.info
+    if ctx.cls.base_type_exprs:
+        return
+    proxy = _info(ctx.api, "types.MappingProxyType")
+    if proxy is None:
+        ctx.api.defer()
+        return
+    info.bases = [Instance(proxy, list(info.defn.type_vars))]
+    info.mro = []
+    calculate_mro(info)
 
 
 def _name_self(cls: ClassDef) -> None:
