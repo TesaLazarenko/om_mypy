@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from functools import cache
 
 from mypy.checker import TypeChecker
 from mypy.checkmember import analyze_member_access
@@ -67,20 +66,8 @@ DATE = "datetime.date"
 DEFAULT_DICT = "collections.defaultdict"
 STARTS = ("builtins.bool", "builtins.int")
 LEARNED = ("builtins.list", "builtins.set")
-# Methods whose first parameter Odoo leaves without a type or types too narrowly.
-VALUES = frozenset({"copy", "copy_data", "create", "new", "update", "write"})
-DOMAINS = frozenset(
-    {
-        "_read_group",
-        "_search",
-        "filtered_domain",
-        "read_group",
-        "search",
-        "search_count",
-        "search_fetch",
-        "search_read",
-    }
-)
+# Parameters without a type that are values of fields.
+VALUES = frozenset(Core.names("values"))
 
 
 class Place:
@@ -437,7 +424,7 @@ def _item(types: Types, ctx: MethodContext) -> Type | None:
         return None
     found: list[Type] = []
     for name in names:
-        error = types.core.model_error(place.module, name, place.api.path) if place.module else None
+        error = types.model_error(place.module, name, place.api.path) if place.module else None
         if error:
             place.fail(error[0], error[1], ctx.context)
         found.append(types.records(place.file, name) or any_type())
@@ -476,7 +463,7 @@ def attribute(types: Types, owner: str, name: str, ctx: AttributeContext) -> Typ
     if not isinstance(receiver, Instance):
         return default
     at = ctx.context
-    if name == "id" and types.core.is_new_id(place.api.path, (at.line, at.column, name)):
+    if name == "id" and (at.line, at.column, name) in types.tree(place.api.tree).new_ids:
         return any_type()  # Before a record is saved its id is a `NewId`.
     model = types.model_of(receiver.type.fullname)
     symbol = receiver.type.get(name)
@@ -484,7 +471,7 @@ def attribute(types: Types, owner: str, name: str, ctx: AttributeContext) -> Typ
         return types.named("str")
     if model is None:
         return default
-    if name == "display_name" and types.core.field(place.module, model, name) is None:
+    if name == "display_name" and types.field(place.module, model, name) is None:
         return types.named("str")  # Odoo 17 and 18 add it to all models but abstract ones.
     if symbol is None:
         return _missing(place, model, name, ctx)
@@ -492,13 +479,13 @@ def attribute(types: Types, owner: str, name: str, ctx: AttributeContext) -> Typ
     node = symbol.node
     is_open = isinstance(node, Var) and isinstance(get_proper_type(node.type), AnyType)
     module = place.module or types.viewer(receiver.type.module_name)
-    field = types.core.field(module, model, name)
+    field = types.field(module, model, name)
     if not is_open and owner not in BASES and not (field and ctx.is_lvalue):
         return types.lift(place.file, default, own)
     if field is None:
         return default if ctx.is_lvalue else place.receiver(default)
-    if field.keys is not None and place.module and ctx.context.column >= 0:
-        spot = (ctx.context.line, ctx.context.column, name)
+    spot = (at.line, at.column, name)
+    if field.keys is not None and place.module and spot in types.tree(place.api.tree).texts:
         for error in types.core.key_errors(place.module, model, place.api.path, spot):
             place.fail("odoo-value", error, ctx.context)
     if not ctx.is_lvalue:
@@ -514,8 +501,9 @@ def _assignable(place: Place, field: FieldType, name: str, at: Context) -> Type:
     accepted = place.types.accepted(place.file, field)
     if field.comodel and place.module and at.column >= 0:
         _check_assigned(place, place.module, field, (at.line, at.column, name))
-    is_number = field.value in ("int", "float") and at.column >= 0
-    if is_number and place.types.core.is_set_to_number(place.api.path, (at.line, at.column, name)):
+    spot = (at.line, at.column, name)
+    is_text = field.value in ("int", "float") and spot in place.types.tree(place.api.tree).texts
+    if is_text and place.types.core.is_set_to_number(place.api.path, spot):
         return UnionType.make_union([accepted, place.types.named("str")])
     return accepted
 
@@ -547,7 +535,7 @@ def assigned(types: Types, ctx: AttributeContext) -> Type:
         return default
     place = Place(types, ctx.api)
     module = place.module or types.viewer(receiver.type.module_name)
-    field = types.core.field(module, model, target.name)
+    field = types.field(module, model, target.name)
     if field:
         kind = _assignable(place, field, target.name, target)
         return default.copy_modified(arg_types=[*default.arg_types[:-1], kind])
@@ -587,93 +575,98 @@ def environment_signature(types: Types, ctx: MethodSigContext) -> FunctionLike:
     return default.copy_modified(arg_types=[wide, *default.arg_types[1:]])
 
 
-def signature(types: Types, name: str, ctx: MethodSigContext) -> FunctionLike:
+def signature(types: Types, name: str, taken: str, ctx: MethodSigContext) -> FunctionLike:
     """Types of parameters that Odoo leaves out."""
     default = ctx.default_signature
     if not default.arg_types or not ctx.args or not ctx.args[0]:
         return default
-    first = get_proper_type(default.arg_types[0])
-    place = Place(types, ctx.api)
-    if name in VALUES and isinstance(first, AnyType):
-        return _with_values(place, name, default)
-    if name == "create":
-        if default.arg_kinds[0] != ARG_POS:
-            return default
-        values = types.generic("builtins.dict", types.named("str"), any_type())
-        wide = UnionType.make_union([first, values])
-        return default.copy_modified(arg_types=[wide, *default.arg_types[1:]])
-    if name == "read":
+    if taken == "load":
         # `load=False` or `load=None` gives ids alone, although Odoo 19 and 20 want a text.
         kinds = [
             any_type() if name == "load" else kind
             for name, kind in zip(default.arg_names, default.arg_types, strict=True)
         ]
         return default.copy_modified(arg_types=kinds)
-    if name == "browse":
-        # Nothing gives no records.
-        ids = UnionType.make_union([types.optional([first]), types.named("none")])
-        return default.copy_modified(arg_types=[ids, *default.arg_types[1:]])
-    if name in DOMAINS:
-        # A list of terms in a variable is a `list[tuple[…]]`, which a list of unions refuses.
-        terms = types.generic("typing.Sequence", any_type())
-        wide = UnionType.make_union([first, terms])
-        return default.copy_modified(arg_types=[wide, *default.arg_types[1:]])
-    written = ctx.args[0][0]
-    if isinstance(written, LambdaExpr) and written.arg_kinds[:1] == [ARG_POS]:
-        # Any truth value will do, and further parameters only keep values of the loop around.
-        kinds = [place.receiver(ctx.type)]
-        kinds += [any_type()] * (len(written.arg_kinds) - 1)
-        function = CallableType(
-            kinds,
-            written.arg_kinds,
-            written.arg_names,
-            any_type(),
-            place.api.named_type("builtins.function"),
-        )
-        return default.copy_modified(arg_types=[function, *default.arg_types[1:]])
-    return default
-
-
-def _with_values(place: Place, name: str, default: CallableType) -> CallableType:
-    """`write(vals)`: modules leave the type of the values out."""
-    if default.arg_names[0] not in ("vals", "values", "vals_list", "default"):
+    first = _taken(Place(types, ctx.api), name, taken, ctx)
+    if first is None:
         return default
-    types = place.types
-    values = types.generic("typing.Mapping", types.named("str"), any_type())
-    kinds: list[Type] = [values]
-    if name == "create":
-        kinds.append(types.generic("typing.Iterable", values))
-    elif name not in ("write", "update"):
-        kinds = [types.optional(kinds), types.named("none")]
-    return default.copy_modified(arg_types=[UnionType.make_union(kinds), *default.arg_types[1:]])
+    return default.copy_modified(arg_types=[first, *default.arg_types[1:]])
 
 
-def result(types: Types, name: str, ctx: MethodContext) -> Type:
+def _taken(place: Place, name: str, taken: str, ctx: MethodSigContext) -> Type | None:
+    """The type of the first parameter; none when it stays as Odoo writes it."""
+    types, default = place.types, ctx.default_signature
+    first = get_proper_type(default.arg_types[0])
+    if taken == "values" and isinstance(first, AnyType):
+        if default.arg_names[0] not in VALUES:
+            return None
+        return UnionType.make_union([types.named(one) for one in Core.values_for(name)])
+    if taken == "values":
+        if name != "create" or default.arg_kinds[0] != ARG_POS:
+            return None
+        values = types.generic("builtins.dict", types.named("str"), any_type())
+        return UnionType.make_union([first, values])
+    if taken == "ids":
+        # Nothing gives no records.
+        return UnionType.make_union([types.optional([first]), types.named("none")])
+    if taken == "terms":
+        # A list of terms in a variable is a `list[tuple[…]]`, which a list of unions refuses.
+        return UnionType.make_union([first, types.generic("typing.Sequence", any_type())])
+    written = ctx.args[0][0]
+    if not isinstance(written, LambdaExpr) or written.arg_kinds[:1] != [ARG_POS]:
+        return None
+    # Any truth value will do, and further parameters only keep values of the loop around.
+    kinds = [place.receiver(ctx.type)]
+    kinds += [any_type()] * (len(written.arg_kinds) - 1)
+    return CallableType(
+        kinds,
+        written.arg_kinds,
+        written.arg_names,
+        any_type(),
+        place.api.named_type("builtins.function"),
+    )
+
+
+def result(types: Types, name: str, given: str, checks: str, ctx: MethodContext) -> Type:
     """What a method of records gives; checks the names that it gets."""
     place = Place(types, ctx.api)
     receiver = get_proper_type(place.receiver(ctx.type))
     model = types.model_of_type(receiver)
     default = ctx.default_return_type
-    if model and place.module:
+    if model and place.module and checks == "item":
+        _check_item(place, place.module, model, ctx)
+    elif model and place.module and checks:
         _check_call(place, place.module, model, name, ctx)
-    if name in ("mapped", "grouped") and model:
-        return _mapped(place, model, name, receiver, ctx)
-    if name == "_read_group" and model:
-        return _groups(place, model, receiver, ctx)
-    if name in ("read", "search_read") and model and _gives_rows(types, default):
-        return types.generic("builtins.list", _row(place, model, ctx))
-    known = types.core.result_of(name)
-    is_flag = known == "true" and get_proper_type(default) == types.named("bool")
-    if not known or not (is_flag or _is_loose(types, default)):
+    if given in ("groups", "rows", "values"):
+        made = _made(place, model, (name, given), receiver, ctx) if model else None
+        if made:
+            return made
+        given = ""
+    is_flag = given == "true" and get_proper_type(default) == types.named("bool")
+    if not given or not (is_flag or _is_loose(types, default)):
         own = own_classes(receiver.type, name, receiver) if isinstance(receiver, Instance) else {}
         return types.lift(place.file, default, own)
-    if known == "records":
+    if given == "records":
         return receiver
-    if known == "item":
+    if given == "item":
         return _indexed(place, model, receiver, ctx)
-    if known == "true" and _must_stay_true(place):
+    if given == "true" and _must_stay_true(place):
         return LiteralType(True, place.api.named_type("builtins.bool"))
-    return types.named(known)
+    return types.named(given)
+
+
+def _made(
+    place: Place, model: str, method: tuple[str, str], receiver: ProperType, ctx: MethodContext
+) -> Type | None:
+    """What a method makes of the fields that a call names."""
+    name, given = method
+    if given == "values":
+        return _mapped(place, model, name, receiver, ctx)
+    if given == "groups":
+        return _groups(place, model, receiver, ctx)
+    if not _gives_rows(place.types, ctx.default_return_type):
+        return None
+    return place.types.generic("builtins.list", _row(place, model, ctx))
 
 
 def _must_stay_true(place: Place) -> bool:
@@ -688,7 +681,7 @@ def _must_stay_true(place: Place) -> bool:
     return is_subtype(LiteralType(True, bool_type), wanted) and not is_subtype(bool_type, wanted)
 
 
-def super_result(types: Types, name: str, ctx: FunctionContext) -> Type:
+def super_result(types: Types, name: str, given: str, checks: str, ctx: FunctionContext) -> Type:
     """What `super().create(values)` gives."""
     call = ctx.context
     callee = call.callee if isinstance(call, CallExpr) else None
@@ -697,7 +690,7 @@ def super_result(types: Types, name: str, ctx: FunctionContext) -> Type:
     if types.model_of(callee.info.fullname) is None:
         return ctx.default_return_type
     records = Instance(callee.info, [])
-    return result(types, name, MethodContext(records, *ctx))
+    return result(types, name, given, checks, MethodContext(records, *ctx))
 
 
 def _is_loose(types: Types, kind: Type) -> bool:
@@ -711,7 +704,7 @@ def _is_loose(types: Types, kind: Type) -> bool:
 def _indexed(place: Place, model: str | None, receiver: Type, ctx: MethodContext) -> Type:
     key = ctx.args[0][0] if ctx.args and ctx.args[0] else None
     if isinstance(key, StrExpr):
-        field = place.types.core.field(place.module, model, key.value) if model else None
+        field = place.types.field(place.module, model, key.value) if model else None
         return place.types.value(place.file, field) if field else any_type()
     kind = get_proper_type(ctx.arg_types[0][0]) if key else None
     is_number = isinstance(kind, Instance) and kind.type.fullname in (
@@ -818,9 +811,7 @@ def _passed(ctx: MethodContext, name: str) -> list[Expression]:
 
 def _check_call(place: Place, module: str, model: str, name: str, ctx: MethodContext) -> None:
     """Checks the names of fields and the values that a call passes."""
-    if name in ("__getitem__", "__setitem__"):
-        _check_item(place, module, model, ctx)
-    if not _is_checked(name) or not any(ctx.args):
+    if not any(ctx.args):
         return
     given = [
         (parameter, [span_of(one) for one in values])
@@ -829,11 +820,6 @@ def _check_call(place: Place, module: str, model: str, name: str, ctx: MethodCon
     checked = place.types.core.check_call((module, place.api.path), model, name, given)
     method = name if name in ("filtered_domain", "new") else "search"
     _answer(place, module, checked, (model, method))
-
-
-@cache
-def _is_checked(method: str) -> bool:
-    return Core.is_call_checked(method)
 
 
 def _check_item(place: Place, module: str, model: str, ctx: MethodContext) -> None:

@@ -29,8 +29,7 @@ from mypy.types import (
 from om_mypy._native import Core, FieldType, Records
 from om_mypy.nodes import Tree
 
-BASES = frozenset({"odoo.models.BaseModel", "odoo.orm.models.BaseModel"})
-ENVIRONMENTS = frozenset({"odoo.api.Environment", "odoo.orm.environments.Environment"})
+BASES = frozenset(Core.names("base"))
 
 _CLASSES = {
     "str": ("builtins.str",),
@@ -43,14 +42,14 @@ _CLASSES = {
     "dict": ("builtins.dict",),
     "list": ("builtins.list",),
     "tuple": ("builtins.tuple",),
-    "Environment": tuple(sorted(ENVIRONMENTS)),
+    "Environment": tuple(Core.names("environment")),
     "Registry": ("odoo.modules.registry.Registry", "odoo.orm.registry.Registry"),
     "Cursor": ("odoo.sql_db.Cursor",),
     "UUID": ("uuid.UUID",),
     "LazyGettext": ("odoo.tools.translate.LazyGettext", "odoo.tools.translate._lt"),
     "Session": ("odoo.http.Session", "odoo.http.session.Session"),
     "BinaryValue": ("odoo.tools.binary.BinaryValue",),
-    "model": tuple(sorted(BASES)),
+    "model": tuple(Core.names("base")),
 }
 
 _NAMES = {
@@ -92,12 +91,16 @@ class Types:
         self._lookup = lookup
         self._models: dict[str, str | None] = {}
         self._records: dict[tuple[str, str], TypeInfo] = {}
+        self._fields: dict[tuple[str, str, str], FieldType | None] = {}
+        self._errors: dict[tuple[str, str, str], tuple[str, str] | None] = {}
 
     def forget(self) -> None:
         """Drops what older sources told."""
         self._tree = None
         self._models.clear()
         self._records.clear()
+        self._fields.clear()
+        self._errors.clear()
 
     def model_of(self, name: str) -> str | None:
         """The model that a class builds."""
@@ -105,10 +108,24 @@ class Types:
             self._models[name] = self.core.model_of(name)
         return self._models[name]
 
+    def field(self, module: str, model: str, name: str) -> FieldType | None:
+        """The field of a model as a module sees it."""
+        key = (module, model, name)
+        if key not in self._fields:
+            self._fields[key] = self.core.field(module, model, name)
+        return self._fields[key]
+
+    def model_error(self, module: str, model: str, path: str) -> tuple[str, str] | None:
+        """Why a file cannot use a model."""
+        key = (module, model, path)
+        if key not in self._errors:
+            self._errors[key] = self.core.model_error(module, model, path)
+        return self._errors[key]
+
     def tree(self, file: MypyFile) -> Tree:
         """The places of expressions in a file; mypy checks one file at a time."""
         if self._tree is None or self._tree.file is not file:
-            self._tree = Tree(file)
+            self._tree = Tree(file, self.core.spots(file.path))
         return self._tree
 
     def viewer(self, file: str) -> str:
@@ -125,6 +142,10 @@ class Types:
         """The type behind a name that the core uses."""
         if name == "ids":
             return self.generic("builtins.list", self.named("int"))
+        if name == "values":
+            return self.generic("typing.Mapping", self.named("str"), any_type())
+        if name == "rows":
+            return self.generic("typing.Iterable", self.named("values"))
         if name == "pair":  # A many2one as `read` gives it.
             fallback = self.generic("builtins.tuple", any_type())
             items: list[Type] = [self.named("int"), self.named("str")]

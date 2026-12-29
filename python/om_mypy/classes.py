@@ -63,6 +63,7 @@ from mypy.types import (
     UnionType,
 )
 
+from om_mypy._native import Core
 from om_mypy.nodes import Span, replace, span_of, statements
 from om_mypy.types import BASES, Types, add_fields, add_variable, any_type, merge
 
@@ -95,13 +96,16 @@ PRI_HIGH = 5
 METADATA = "om_mypy"
 
 # Functions of Odoo that return a decorator and do not say so.
-RETURN_DECORATORS = frozenset({"ondelete", "route", "standalone", "tagged", "users"})
+RETURN_DECORATORS = frozenset(Core.names("decorating"))
 
 # The modules of Odoo with the class of controllers.
-HTTP = ("odoo.http", "odoo.http.routing_map")
+HTTP = frozenset(Core.names("http"))
 
 # Attributes of every model that a model may compute in a property: Odoo only reads them.
-COMPUTED = ("_order", "_rec_names_search", "_table_query")
+COMPUTED = tuple(Core.names("computed"))
+
+# Classes of objects of the database.
+DATABASE = frozenset(Core.names("database"))
 
 
 def set_bases(types: Types, ctx: ClassDefContext) -> None:
@@ -274,7 +278,7 @@ def _is_replaceable(value: Expression) -> bool:
     if isinstance(value, CallExpr):
         maker = value.callee
         name = maker.name if isinstance(maker, (NameExpr, MemberExpr)) else ""
-        return name in ("Constraint", "Index", "UniqueIndex")
+        return name in DATABASE
     return is_empty(value)
 
 

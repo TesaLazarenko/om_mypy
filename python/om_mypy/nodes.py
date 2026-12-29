@@ -33,6 +33,9 @@ from mypy.nodes import (
 # The lines and the columns where a part of a file begins and ends.
 Span = tuple[int, int, int, int]
 
+# An attribute: the line, the column and the name.
+Spot = tuple[int, int, str]
+
 
 def span_of(node: Context) -> Span:
     """Where the node begins and ends."""
@@ -107,10 +110,12 @@ def _blocks(statement: Statement) -> list[Block | None]:
 
 
 class Tree:
-    """Finds the expressions of a file by their places."""
+    """Finds the expressions of a file by their places; knows the attributes that the core tells
+    something about: the ids of new records and what gets texts or is compared with them."""
 
-    def __init__(self, file: MypyFile) -> None:
+    def __init__(self, file: MypyFile, spots: tuple[set[Spot], set[Spot]]) -> None:
         self.file = file
+        self.new_ids, self.texts = spots
         self._known: dict[Statement, dict[Span, Expression]] = {}
 
     def find(self, span: Span) -> Expression | None:

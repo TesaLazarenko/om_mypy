@@ -3,6 +3,8 @@
 
 //! What the methods and attributes of the ORM give. Odoo 17 and 18 annotate few of them.
 
+use crate::hooks::OF_ODOO;
+
 /// Methods of records that give records of the same model.
 const SAME_RECORDS: &[&str] = &[
     "__add__",
@@ -87,44 +89,69 @@ pub(crate) fn is_checked(method: &str) -> bool {
         || field_list(method).is_some()
 }
 
-/// Methods whose parameters Odoo leaves without types or types more narrowly than it takes.
-const OPEN_SIGNATURES: &[&str] = &[
-    "_read_group",
-    "_search",
-    "browse",
-    "copy",
-    "copy_data",
-    "create",
-    "filtered",
-    "filtered_domain",
-    "grouped",
-    "mapped",
-    "new",
-    "read",
-    "read_group",
-    "search",
-    "search_count",
-    "search_fetch",
-    "search_read",
-    "sorted",
-    "update",
-    "write",
-];
+/// What a method takes first, when Odoo leaves its type out or writes one that is too narrow.
+pub(crate) fn taken_by(method: &str) -> Option<&'static str> {
+    Some(match method {
+        name if VALUES.contains(&name) => "values",
+        name if DOMAINS.contains(&name) => "terms",
+        "browse" => "ids",
+        "read" => "load",
+        "filtered" | "grouped" | "mapped" | "sorted" => "function",
+        _ => return None,
+    })
+}
 
-pub(crate) fn has_own_signature(method: &str) -> bool {
-    OPEN_SIGNATURES.contains(&method)
+/// The types of the values that a method of [`VALUES`] takes.
+pub(crate) fn values_for(method: &str) -> &'static [&'static str] {
+    match method {
+        "create" => &["values", "rows"],
+        "write" | "update" => &["values"],
+        _ => &["values", "false", "none"],
+    }
+}
+
+/// Which arguments of a method of records the plugin checks: those of the whole call or the key
+/// of an item.
+pub(crate) fn checks_of(method: &str) -> &'static str {
+    match method {
+        "__getitem__" | "__setitem__" => "item",
+        name if is_checked(name) => "call",
+        _ => "",
+    }
+}
+
+const BASES: [&str; 2] = ["odoo.models.BaseModel", "odoo.orm.models.BaseModel"];
+
+const ENVIRONMENTS: [&str; 2] = ["odoo.api.Environment", "odoo.orm.environments.Environment"];
+
+/// Names of Odoo and of its modules that mean the same; Python asks for each list once.
+pub(crate) fn names(meaning: &str) -> &'static [&'static str] {
+    match meaning {
+        "base" => &BASES,
+        "environment" => &ENVIRONMENTS,
+        // The modules with the class of controllers.
+        "http" => &["odoo.http", "odoo.http.routing_map"],
+        // Attributes of every model that a model may compute in a property: Odoo only reads them.
+        "computed" => &["_order", "_rec_names_search", "_table_query"],
+        // Functions that return a decorator and do not say so.
+        "decorating" => &["ondelete", "route", "standalone", "tagged", "users"],
+        // Classes of objects of the database that other classes of a model replace.
+        "database" => &["Constraint", "Index", "UniqueIndex"],
+        // Kinds of questions to which only names of Odoo have answers.
+        "questions" => &OF_ODOO,
+        // Parameters without a type that are values of fields.
+        "values" => &["default", "vals", "vals_list", "values"],
+        _ => &[],
+    }
 }
 
 /// Whether the class is the one that all models have among their bases.
 pub(crate) fn is_base(class: &str) -> bool {
-    matches!(class, "odoo.models.BaseModel" | "odoo.orm.models.BaseModel")
+    BASES.contains(&class)
 }
 
 pub(crate) fn is_environment(class: &str) -> bool {
-    matches!(
-        class,
-        "odoo.api.Environment" | "odoo.orm.environments.Environment"
-    )
+    ENVIRONMENTS.contains(&class)
 }
 
 /// What a call of a method without a type gives: `records`, `item` or a type.
@@ -132,6 +159,9 @@ pub(crate) fn result_of(method: &str) -> Option<&'static str> {
     Some(match method {
         name if SAME_RECORDS.contains(&name) => "records",
         "__getitem__" => "item",
+        "mapped" | "grouped" => "values",
+        "_read_group" => "groups",
+        "read" | "search_read" => "rows",
         "search_count" | "__len__" => "int",
         "write" | "unlink" => "true",
         "__bool__" | "__contains__" => "bool",

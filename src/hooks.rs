@@ -31,6 +31,16 @@ const OPEN: &[&str] = &[
 
 const ROUTES: &[&str] = &["odoo.http.route", "odoo.http.routing_map.route"];
 
+/// Kinds of questions to which only names of Odoo have answers.
+pub(crate) const OF_ODOO: [&str; 6] = [
+    "attribute",
+    "base",
+    "function_signature",
+    "metaclass",
+    "method_signature",
+    "mro",
+];
+
 /// The part that answers, and what it has to know besides the question.
 pub(crate) type Hook = (&'static str, Vec<String>);
 
@@ -130,8 +140,16 @@ fn function(name: &str) -> Option<Hook> {
         // `create of Item`, `"create" of "Item"`: a call of `super()`.
         let clean = name.replace('"', "");
         let method = clean.split_whitespace().next()?;
-        Some(("super_result", vec![method.to_owned()]))
+        Some(("super_result", result(method)))
     }
+}
+
+/// The method, what it gives and what of its arguments to check.
+fn result(method: &str) -> Vec<String> {
+    let given = orm::result_of(method).unwrap_or_default();
+    [method, given, orm::checks_of(method)]
+        .map(str::to_owned)
+        .to_vec()
 }
 
 fn method(owner: &str, last: &str, name: &str, is_model: impl Fn() -> bool) -> Option<Hook> {
@@ -148,7 +166,7 @@ fn method(owner: &str, last: &str, name: &str, is_model: impl Fn() -> bool) -> O
         "__getitem__" if is_environment(owner) => plain("registry_item"),
         _ if CONVERSIONS.contains(&last) && is_of_fields(owner) => plain("converted"),
         _ if COMMANDS.contains(&owner) => plain("command"),
-        _ if is_model() => ("result", vec![last.to_owned()]),
+        _ if is_model() => ("result", result(last)),
         _ => plain("other_result"),
     })
 }
@@ -158,10 +176,9 @@ fn method_signature(owner: &str, last: &str, is_model: impl Fn() -> bool) -> Opt
         Some(plain("environment_signature"))
     } else if is_reference(owner, last) {
         Some(plain("checked_reference"))
-    } else if orm::has_own_signature(last) && is_model() {
-        Some(("signature", vec![last.to_owned()]))
     } else {
-        None
+        let taken = orm::taken_by(last).filter(|_| is_model())?;
+        Some(("signature", vec![last.to_owned(), taken.to_owned()]))
     }
 }
 
@@ -201,7 +218,8 @@ mod tests {
     #[test]
     fn a_call_of_super_names_its_method() {
         let named = hook("function", "\"create\" of \"Item\"", |_| None);
-        assert_eq!(named, Some(("super_result", vec!["create".to_owned()])));
+        let known = ["create", "records", "call"].map(str::to_owned).to_vec();
+        assert_eq!(named, Some(("super_result", known)));
         assert_eq!(part("function", "odoo.addons.shop.make"), None);
     }
 

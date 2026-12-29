@@ -36,6 +36,9 @@ from om_mypy.types import Types
 
 PRI_LOW = 20
 
+# Kinds of questions to which only names of Odoo have answers.
+QUESTIONS = frozenset(Core.names("questions"))
+
 # The parts that answer questions of mypy, by the names that the core gives them.
 PARTS: dict[str, Callable[..., Any]] = {
     part.__name__: part
@@ -90,9 +93,11 @@ class Hooks(dict[str, "Callable[..., Any] | None"]):
         super().__init__()
         self._types = types
         self._question = question
+        self._is_of_odoo = question in QUESTIONS
 
     def __missing__(self, name: str) -> Callable[..., Any] | None:
-        found = self._types.core.hook(self._question, name)
+        is_strange = self._is_of_odoo and not name.startswith("odoo.")
+        found = None if is_strange else self._types.core.hook(self._question, name)
         part: Callable[..., Any] | None = None
         if found:
             title, known = found

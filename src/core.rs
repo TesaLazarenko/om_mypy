@@ -1634,12 +1634,6 @@ impl Core {
             .collect()
     }
 
-    /// The methods of records whose arguments [`Core::check_call`] checks.
-    #[staticmethod]
-    fn is_call_checked(method: &str) -> bool {
-        orm::is_checked(method)
-    }
-
     /// Checks what a method of records gets. The place is a module and a file of it.
     #[expect(clippy::needless_pass_by_value, reason = "Python gives the names away")]
     fn check_call(
@@ -1727,10 +1721,13 @@ impl Core {
         })
     }
 
-    /// Whether a file takes the id for that of a new record: `record.id.origin`.
-    #[expect(clippy::needless_pass_by_value, reason = "Python gives the place away")]
-    fn is_new_id(&self, path: &str, spot: Spot) -> bool {
-        self.source(path).new_ids.contains(&spot)
+    /// Where a file takes the id for that of a new record: `record.id.origin`, and where it sets
+    /// attributes to texts or compares them with texts.
+    fn spots(&self, path: &str) -> (HashSet<Spot>, HashSet<Spot>) {
+        let source = self.source(path);
+        let texts = source.keys.iter().filter(|(_, texts)| !texts.is_empty());
+        let texts = texts.map(|(spot, _)| spot.clone()).collect();
+        (source.new_ids.clone(), texts)
     }
 
     /// Names with types that Odoo puts on a class of its own.
@@ -1900,10 +1897,16 @@ impl Core {
         place.check_kinds(model, (&term.0, &term.1), &kinds)
     }
 
-    /// What a method of the ORM gives when Odoo does not annotate it.
+    /// Names of Odoo that mean the same.
     #[staticmethod]
-    fn result_of(method: &str) -> Option<&'static str> {
-        orm::result_of(method)
+    fn names(meaning: &str) -> Vec<&'static str> {
+        orm::names(meaning).to_vec()
+    }
+
+    /// The types of the values that a method takes.
+    #[staticmethod]
+    fn values_for(method: &str) -> Vec<&'static str> {
+        orm::values_for(method).to_vec()
     }
 
     /// Which part of the plugin answers a question of mypy about a full name.
