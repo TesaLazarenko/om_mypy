@@ -748,9 +748,11 @@ def _check_columns(place: Place, model: str, ctx: MethodContext) -> None:
             if name == "fields":
                 match = OLD_COLUMN.fullmatch(column)
                 column = (match[2] or match[1]) if match else "id"
-            [(_, _, error)] = place.types.core.group(place.module, model, [column])
-            if error and not place.types.core.is_asked(place.api.path, column):
-                place.fail("odoo-field", error, expression)
+            _check_column(place, model, column, expression)
+    for expression in _passed(ctx, "order"):
+        for term in expression.value.split(",") if isinstance(expression, StrExpr) else []:
+            if words := term.split():
+                _check_column(place, model, words[0], expression)
 
 
 def _check_column(place: Place, model: str, column: str, expression: Context) -> None:

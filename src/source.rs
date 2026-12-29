@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet};
 
 use ruff_python_ast::visitor::{self, Visitor};
-use ruff_python_ast::{CmpOp, Expr, ExprCall, ExprCompare, ExprName, Stmt};
+use ruff_python_ast::{CmpOp, Expr, ExprCall, ExprCompare, ExprDict, ExprName, Stmt};
 use ruff_python_parser::parse_module;
 use ruff_text_size::TextSize;
 
@@ -36,6 +36,9 @@ pub(crate) struct Source {
     /// The variables of functions with a dict that nothing else can change: each `values = {…}`
     /// whose name is then only read or written by key, asked for a method of a dict or returned.
     pub(crate) closed: Vec<Spot>,
+    /// Where actions that open a window name their models, and the names:
+    /// `{"type": "ir.actions.act_window", "res_model": "sale.order"}`.
+    pub(crate) windows: Vec<Spot>,
 }
 
 impl Source {
@@ -208,6 +211,28 @@ impl Reader {
         }
     }
 
+    fn open_window(&mut self, action: &ExprDict) {
+        let text = |name: &str| {
+            action
+                .items
+                .iter()
+                .find_map(|item| match (&item.key, &item.value) {
+                    (Some(Expr::StringLiteral(key)), Expr::StringLiteral(value))
+                        if key.value.to_str() == name =>
+                    {
+                        Some(value)
+                    }
+                    _ => None,
+                })
+        };
+        if let (Some(kind), Some(model)) = (text("type"), text("res_model"))
+            && kind.value.to_str() == "ir.actions.act_window"
+        {
+            let spot = self.spot(model.range.start(), model.value.to_str());
+            self.found.windows.push(spot);
+        }
+    }
+
     fn refer(&mut self, call: &ExprCall) {
         let raises = call.arguments.find_argument_value("raise_if_not_found", 1);
         if let Some(Expr::StringLiteral(id)) = call.arguments.args.first()
@@ -264,6 +289,7 @@ impl<'a> Visitor<'a> for Reader {
     fn visit_expr(&mut self, expression: &'a Expr) {
         match expression {
             Expr::Compare(compare) => self.compare(compare),
+            Expr::Dict(action) => self.open_window(action),
             Expr::Attribute(part) if matches!(part.attr.as_str(), "origin" | "ref") => {
                 if let Expr::Attribute(id) = &*part.value
                     && id.attr.as_str() == "id"

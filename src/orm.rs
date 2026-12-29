@@ -135,6 +135,39 @@ pub(crate) const DECORATOR_MAKERS: &[&str] = &[
     "returns",
 ];
 
+/// What Odoo knows how to put together, with the operators of money.
+pub(crate) const AGGREGATORS: [&str; 13] = [
+    "array_agg",
+    "array_agg_distinct",
+    "avg",
+    "avg_currency",
+    "bool_and",
+    "bool_or",
+    "count",
+    "count_distinct",
+    "max",
+    "min",
+    "recordset",
+    "sum",
+    "sum_currency",
+];
+
+/// Whether a column of `_read_group` may end so: `amount:sum`, `date:month`.
+pub(crate) fn is_group_function(name: &str) -> bool {
+    const PERIODS: [&str; 9] = [
+        "day",
+        "day_of_month",
+        "day_of_week",
+        "day_of_year",
+        "hour",
+        "month",
+        "quarter",
+        "week",
+        "year",
+    ];
+    AGGREGATORS.contains(&name) || PERIODS.contains(&name) || name.ends_with(NUMBER_PARTS)
+}
+
 const NUMBER_PARTS: &str = "_number";
 
 /// What a column of `_read_group` holds: a type of Python, `value` for what the field reads as,

@@ -69,6 +69,8 @@ struct State {
     view_fingerprints: HashMap<String, Option<u64>>,
     /// The keys that methods of a class take out of values, by the full name of the class.
     taken_out: Option<Arc<HashMap<String, BTreeSet<String>>>>,
+    /// The parameters that fields may have.
+    parameters: Option<Arc<BTreeSet<String>>>,
     /// The records of data files, by module.
     data: HashMap<String, Arc<data::Records>>,
     /// The files that may create other records, by module.
@@ -129,6 +131,7 @@ impl State {
             fingerprints: HashMap::new(),
             view_fingerprints: HashMap::new(),
             taken_out: None,
+            parameters: None,
             data: HashMap::new(),
             makers: HashMap::new(),
             lent: None,
@@ -188,7 +191,7 @@ impl Core {
         view
     }
 
-    fn source(&self, path: &str) -> Arc<Source> {
+    pub(crate) fn source(&self, path: &str) -> Arc<Source> {
         let path = PathBuf::from(path);
         let mut state = lock(&self.state);
         let source = state.sources.entry(path).or_insert_with_key(|path| {
@@ -322,6 +325,7 @@ impl Core {
                 || whole.model(word).found().is_some()
         };
         provided.vague.hash(hasher);
+        self.parameters().hash(hasher);
         if let Some(view) = self.view(module.name()) {
             let taken_out = self.taken_out();
             let classes = view.models().flat_map(|model| model.linearization());
@@ -445,6 +449,25 @@ impl Core {
         }
         let found = Arc::new(taken_out(&self.whole_view()));
         Arc::clone(lock(&self.state).taken_out.insert(found))
+    }
+
+    fn parameters(&self) -> Arc<BTreeSet<String>> {
+        if let Some(known) = &lock(&self.state).parameters {
+            return Arc::clone(known);
+        }
+        let found = Arc::new(field::parameters(&self.odoo, &self.whole_view()));
+        Arc::clone(lock(&self.state).parameters.insert(found))
+    }
+
+    /// Why a field cannot have a parameter: Odoo only warns of it in the log.
+    pub(crate) fn parameter_error(&self, name: &str) -> Option<String> {
+        let known = self.parameters();
+        if known.is_empty() || known.contains(name) {
+            return None;
+        }
+        let public = known.iter().map(String::as_str);
+        let hint = hint(name, public.filter(|one| !one.starts_with('_')));
+        Some(format!("Fields have no parameter \"{name}\"{hint}"))
     }
 
     /// Whether a method of the model that takes values takes the key out of them.
@@ -1220,7 +1243,7 @@ impl Core {
     }
 
     /// Why a file cannot use a model, unless it asks whether the model is there.
-    fn model_error(&self, module: &str, model: &str, path: &str) -> Option<Complaint> {
+    pub(crate) fn model_error(&self, module: &str, model: &str, path: &str) -> Option<Complaint> {
         let complaint = self.missing_model(module, model)?;
         if self.is_asked(path, model) {
             return None;
@@ -1278,7 +1301,7 @@ impl Core {
         module: &str,
         model: &str,
         columns: Vec<String>,
-    ) -> Vec<(&'static str, Option<FieldType>, Option<String>)> {
+    ) -> Vec<(&'static str, Option<FieldType>, Option<Complaint>)> {
         let column = |column: String| {
             let (path, function) = match column.split_once(':') {
                 Some((path, function)) => (path, Some(function)),
@@ -1292,13 +1315,25 @@ impl Core {
                 Some("recordset") if path == "id" => "self",
                 function => orm::group_value(function),
             };
+            let error = error.map(|message| ("odoo-field", message));
+            let error = error.or_else(|| {
+                let unknown = function.filter(|name| !orm::is_group_function(name))?;
+                let message = format!("_read_group has no function \"{unknown}\"");
+                Some(("odoo-value", message))
+            });
             (kind, field, error)
         };
         columns.into_iter().map(column).collect()
     }
 
     /// Why a selection has no such key.
-    fn key_error(&self, module: &str, model: &str, name: &str, key: &str) -> Option<String> {
+    pub(crate) fn key_error(
+        &self,
+        module: &str,
+        model: &str,
+        name: &str,
+        key: &str,
+    ) -> Option<String> {
         let keys = self.field(module, model, name)?.keys?;
         if keys.is_empty() || key.is_empty() || keys.iter().any(|known| known == key) {
             return None;

@@ -15,6 +15,7 @@ use crate::core::{Core, GROUPS};
 use crate::domain::Place;
 use crate::field;
 use crate::names::{Walk, no_field, no_method, order_fields, walk};
+use crate::orm;
 
 /// One mistake in a class.
 #[pyclass(frozen, get_all, module = "om_mypy._native")]
@@ -46,6 +47,7 @@ impl Check<'_> {
                 MemberContent::Attribute => self.attribute(&member),
             }
         }
+        self.windows();
         self.found
     }
 
@@ -146,6 +148,16 @@ impl Check<'_> {
                 self.add(member, code, id, message);
             }
         }
+        self.choices(member, facts);
+        for name in facts
+            .arguments()
+            .iter()
+            .filter_map(|one| one.name.as_deref())
+        {
+            if let Some(message) = self.core.parameter_error(name) {
+                self.add(member, "odoo-field", name, message);
+            }
+        }
         let methods = ["compute", "inverse", "search", "group_expand", "selection"];
         for name in methods.into_iter().filter_map(text) {
             self.method_name(member, name);
@@ -182,6 +194,60 @@ impl Check<'_> {
             };
             for message in place.check(comodel, std::slice::from_ref(term)) {
                 self.add(member, "odoo-domain", path.unwrap_or_default(), message);
+            }
+        }
+    }
+
+    /// Checks the arguments that take one text of a few.
+    fn choices(&mut self, member: &MemberDefinitionRef<'_>, facts: &FieldFacts) {
+        let on_delete: &[&str] = match facts.kind() {
+            "many2one" => &["cascade", "restrict", "set null"],
+            "many2many" => &["cascade", "restrict"],
+            _ => &[],
+        };
+        let checked = [
+            ("ondelete", on_delete),
+            ("aggregator", &orm::AGGREGATORS),
+            ("group_operator", &orm::AGGREGATORS),
+        ];
+        for (name, known) in checked {
+            if let Some(text) = argument(facts, name).and_then(Value::as_str)
+                && !known.is_empty()
+                && !known.contains(&text)
+            {
+                let known = known.join(", ");
+                let message = format!("\"{text}\" is not a value of \"{name}\" ({known})");
+                self.add(member, "odoo-value", text, message);
+            }
+        }
+        if facts.kind() == "selection"
+            && let Some(key) = argument(facts, "default").and_then(Value::as_str)
+            && let Some(message) =
+                self.core
+                    .key_error(self.module, self.model.name(), member.name(), key)
+        {
+            self.add(member, "odoo-value", key, message);
+        }
+    }
+
+    /// Checks the models that actions in the class open.
+    fn windows(&mut self) {
+        let extent = self.class.extent();
+        let path = extent.path().to_string_lossy().into_owned();
+        let source = self.core.source(&path);
+        for (line, column, model) in &source.windows {
+            let (Ok(line), Ok(column)) = (u32::try_from(*line), u32::try_from(*column)) else {
+                continue;
+            };
+            if (extent.start_line()..=extent.end_line()).contains(&line)
+                && let Some((code, message)) = self.core.model_error(self.module, model, &path)
+            {
+                self.found.push(Finding {
+                    line,
+                    column,
+                    code,
+                    message,
+                });
             }
         }
     }

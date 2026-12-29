@@ -22,6 +22,11 @@ class Item(models.Model):
         self._read_group([], ["nope"], [])
         # ! Odoo model "shop.item" has no field "nope"; did you mean "note"?  [odoo-field]
         self._read_group([], [], ["nope:sum"])
+        self._read_group([], ["day:month", "day:week"], ["price:max"], order="day:month DESC")
+        # ! _read_group has no function "summ"  [odoo-value]
+        self._read_group([], [], ["price:summ"])
+        # ! Odoo model "shop.item" has no field "nope"; did you mean "note"?  [odoo-field]
+        self._read_group([], ["state"], ["price:sum"], order="price:sum DESC, nope")
         # ! Odoo model "shop.item" has no field "nope"; did you mean "note"?  [odoo-domain]
         self._read_group([("nope", "=", 1)], ["state"])
         # ! Need more than 2 values to unpack (3 expected)  [misc]

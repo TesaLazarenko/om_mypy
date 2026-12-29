@@ -6,6 +6,7 @@ from . import (
     absent,
     assignments,
     calls,
+    choices,
     closing,
     conversions,
     declarations,

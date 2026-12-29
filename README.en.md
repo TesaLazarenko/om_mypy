@@ -43,10 +43,10 @@ sale_order.py:19: error: Odoo model "res.partner" has no attribute "emial"; did 
 | `attr-defined` | the model has no such field or method |
 | `odoo-model` | the model does not exist, or Odoo does not load the file with its class or loads it too late |
 | `odoo-depends` | the model, or the record with an XML id, belongs to a module that is not among the dependencies |
-| `odoo-field` | a wrong name of a field in a text: `related`, `depends`, `constrains`, `onchange`, `_order`, `mapped`, `create`, `write`… |
+| `odoo-field` | a wrong name of a field in a text: `related`, `depends`, `constrains`, `onchange`, `_order`, `mapped`, `create`, `write`…; an unknown parameter of a field: `fields.Char(requierd=True)` |
 | `odoo-method` | a wrong name of a method in `compute`, `inverse`, `search`, `selection`, `group_expand` |
 | `odoo-domain` | a term of a domain that cannot work: the operator, the path, a field without search, the id of a record of another model |
-| `odoo-value` | the field does not take such a value, the id is of a record of another model, or a `Selection` has no such key |
+| `odoo-value` | the field does not take such a value, the id is of a record of another model, a `Selection` has no such key, or Odoo has no such `ondelete`, `aggregator` or function of `_read_group` |
 | `odoo-xmlid` | an XML id that no file of data creates, or a record of another model: `env.ref`, `has_group`, `groups=`, `_for_xml_id` |
 | `odoo-data` | a file of data that Odoo cannot load: broken XML, or a file from the manifest that is not there |
 

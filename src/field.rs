@@ -3,8 +3,14 @@
 
 //! What a field holds.
 
-use om_struct::{FieldRef, Value, Version};
+use std::collections::{BTreeSet, HashSet};
+use std::fs;
+use std::path::Path;
+
+use om_struct::{FieldRef, Value, Version, View};
 use pyo3::prelude::*;
+use ruff_python_ast::{Expr, Stmt};
+use ruff_python_parser::parse_module;
 
 /// The type of a field, apart from the classes of mypy.
 #[pyclass(frozen, get_all, module = "om_mypy._native")]
@@ -123,4 +129,72 @@ fn keys(field: &FieldRef<'_>) -> Option<Vec<String>> {
         _ => None,
     };
     items.iter().map(key).collect()
+}
+/// The names that fields take as parameters: the attributes of their classes and what methods
+/// `_valid_field_parameter` of models let in.
+pub(crate) fn parameters(odoo: &Path, whole: &View) -> BTreeSet<String> {
+    const VALID: &str = "_valid_field_parameter";
+    let package = odoo.join("odoo");
+    let mut files = vec![package.join("fields.py")];
+    let parts = fs::read_dir(package.join("orm")).into_iter().flatten();
+    files.extend(parts.flatten().map(|part| part.path()).filter(|path| {
+        let name = path.file_name().and_then(|name| name.to_str());
+        name.is_some_and(|name| name.starts_with("fields"))
+    }));
+    let mut found = BTreeSet::new();
+    for text in files
+        .iter()
+        .filter_map(|file| fs::read_to_string(file).ok())
+    {
+        if let Ok(module) = parse_module(&text) {
+            for class in module
+                .syntax()
+                .body
+                .iter()
+                .filter_map(Stmt::as_class_def_stmt)
+            {
+                class.body.iter().for_each(|one| add_names(one, &mut found));
+            }
+        }
+        // Some parameters live only in methods: `attrs.pop("selection_add")`.
+        found.extend(quoted_names(&text));
+    }
+    if found.is_empty() {
+        return found;
+    }
+    let mut seen = HashSet::new();
+    for class in whole.models().flat_map(|model| model.linearization()) {
+        if seen.insert(class.qualified_name())
+            && let Some(extent) = class.member(VALID).and_then(|method| method.extent())
+        {
+            let text = extent.text().unwrap_or_default();
+            found.extend(quoted_names(&text));
+        }
+    }
+    found
+}
+
+fn quoted_names(text: &str) -> impl Iterator<Item = String> {
+    let is_part = |one: char| one.is_alphanumeric() || one == '_';
+    let words = text.split(['"', '\'']);
+    let names = words.filter(move |word| !word.is_empty() && word.chars().all(is_part));
+    names.map(str::to_owned)
+}
+
+/// The attributes that a statement of a class declares, and the parameters of `__init__`.
+fn add_names(statement: &Stmt, found: &mut BTreeSet<String>) {
+    let mut add = |target: &Expr| {
+        if let Expr::Name(name) = target {
+            found.insert(name.id.to_string());
+        }
+    };
+    match statement {
+        Stmt::Assign(assign) => assign.targets.iter().for_each(add),
+        Stmt::AnnAssign(assign) => add(&assign.target),
+        Stmt::FunctionDef(function) if function.name.as_str() == "__init__" => {
+            let names = function.parameters.iter_non_variadic_params();
+            found.extend(names.map(|one| one.name().to_string()));
+        }
+        _ => {}
+    }
 }
