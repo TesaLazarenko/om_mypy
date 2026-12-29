@@ -8,6 +8,62 @@
 
 Підтримуються Odoo 17.0, 18.0, 19.0 і 20.0. Анотувати свій код не обов'язково.
 
+## Швидкий початок
+
+Потрібен Linux і Python 3.10 чи новіший (для Odoo 20 – 3.12). Rust не потрібен.
+
+**1. Встановіть** останній випуск, краще в те середовище, де стоять бібліотеки Odoo: тоді mypy знає і їхні типи.
+
+Через `pip`:
+
+```bash
+pip install -r https://github.com/TesaLazarenko/om_mypy/releases/latest/download/install.txt
+```
+
+Або через [`uv`](https://docs.astral.sh/uv/):
+
+```bash
+uv pip install -r https://github.com/TesaLazarenko/om_mypy/releases/latest/download/install.txt
+```
+
+Обидві команди самі беруть готовий пакет для вашої системи (x86-64 чи ARM) разом із mypy, і вони ж оновлюють плагін.
+Певну версію дає адреса з її тегом: `…/releases/download/v0.1.0/install.txt`.
+
+**2. Скажіть, де лежить Odoo.** Створіть `pyproject.toml` у теці зі своїми модулями:
+
+```text
+project/
+├── odoo/                 клон Odoo
+└── my_addons/
+    ├── pyproject.toml    налаштування
+    └── sale_note/        ваш модуль
+```
+
+```toml
+[tool.om_mypy]
+odoo = "../odoo"
+addons = ["."]
+```
+
+**3. Запустіть** у теці з `pyproject.toml`:
+
+```bash
+om-mypy
+```
+
+Команда перевірить усі ваші модулі й покаже файл і рядок кожної помилки, а якщо їх немає – `Success`:
+
+```text
+sale_note/models/sale_order.py:9: error: Odoo model "sale.order.line" has no field "nmae"; did you mean "name"?  [odoo-field]
+sale_note/models/sale_order.py:15: error: Odoo model "res.partner" has no attribute "emial"; did you mean "email"?  [attr-defined]
+Found 2 errors in 1 file (checked 4 source files)
+```
+
+Щоб перевірити один модуль, назвіть його: `om-mypy sale_note`. Перший запуск довший, далі працює кеш.
+
+Що далі: [повний список перевірок](#що-він-знаходить), [підказки в редакторі](#редактори),
+[власні налаштування mypy](#власні-налаштування-mypy), [як вимкнути повідомлення](#як-вимкнути-повідомлення).
+
 ## Що він знаходить
 
 ```python
@@ -58,42 +114,25 @@ views/sale_order.xml:14: error: Odoo model "sale.order" has no field "note_cuont
 ```
 
 Решта повідомлень – звичайні повідомлення mypy: хибні аргументи методів, несумісні типи, `None` там, де його не
-чекають. Повідомлення вимикаються як завжди: `# type: ignore[odoo-field]` або `disable_error_code` у налаштуваннях. В XML
-пишіть у рядку `<!-- type: ignore -->`.
+чекають.
 
-## Встановлення
+### Як вимкнути повідомлення
 
-Потрібен Python 3.10 або новіший (для Odoo 20 – 3.12), Linux чи macOS. Готовий пакет `.whl` містить усе потрібне; щоб
-зібрати пакет із теки цього репозиторію, потрібен [Rust](https://rustup.rs):
+- в одному рядку Python: `# type: ignore[odoo-field]`, код стоїть у кінці повідомлення;
+- в одному рядку XML: `<!-- type: ignore -->`;
+- в усьому проєкті: `disable_error_code` у [налаштуваннях mypy](#власні-налаштування-mypy).
 
-```bash
-pip install .
-```
+## Налаштування
 
-Ставте його в те саме середовище, де стоять бібліотеки Odoo: тоді mypy знає і їхні типи.
-
-## Запуск
-
-У `pyproject.toml` поруч із модулями вкажіть, де лежить Odoo:
-
-```toml
-[tool.om_mypy]
-odoo = "../odoo"
-addons = ["."]
-```
+Розділ `[tool.om_mypy]` у `pyproject.toml` має два ключі:
 
 | Ключ | Що вказати |
 |---|---|
 | `odoo` | тека з пакетом `odoo`: клон репозиторію Odoo або `site-packages`. Стандартні модулі додаються самі |
 | `addons` | теки, у яких **лежать** модулі: ваші та OCA. Без цього ключа – тека самого `pyproject.toml` |
 
-Шляхи рахуються від теки з `pyproject.toml`. Команду можна запускати в цій теці або в будь-якій під нею:
-
-```bash
-om-mypy
-```
-
-Команда перевіряє всі модулі з `addons`. Можна назвати окремі модулі, а після `--` – параметри mypy:
+Шляхи рахуються від теки з `pyproject.toml`. Команду можна запускати в цій теці або в будь-якій під нею. Вона перевіряє
+всі модулі з `addons`. Можна назвати окремі модулі, а після `--` – параметри mypy:
 
 ```bash
 om-mypy sale_note -- --strict
@@ -177,6 +216,15 @@ def _prepare_note(self, partner: ResPartner) -> dict[str, Any]: ...
 зрілість проєкту й порівняння з `odoo_typing`: [docs/quality.md](docs/quality.md).
 
 ## Розробка
+
+Готові пакети є лише для Linux. На macOS плагін можна зібрати з коду, але там його не перевіряли. Для цього потрібні
+[Rust](https://rustup.rs) і git:
+
+```bash
+pip install git+https://github.com/TesaLazarenko/om_mypy.git
+```
+
+Тести:
 
 ```bash
 cargo test

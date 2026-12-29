@@ -8,6 +8,63 @@ started and no database is needed.
 
 Odoo 17.0, 18.0, 19.0 and 20.0 are supported. You do not have to annotate your code.
 
+## Quick start
+
+You need Linux and Python 3.10 or newer (3.12 for Odoo 20). Rust is not needed.
+
+**1. Install** the latest release, best into the environment that has the libraries of Odoo: then mypy knows their types
+as well.
+
+With `pip`:
+
+```bash
+pip install -r https://github.com/TesaLazarenko/om_mypy/releases/latest/download/install.txt
+```
+
+Or with [`uv`](https://docs.astral.sh/uv/):
+
+```bash
+uv pip install -r https://github.com/TesaLazarenko/om_mypy/releases/latest/download/install.txt
+```
+
+Both take the ready package for your system (x86-64 or ARM) together with mypy, and the same commands update the plugin.
+The address with a tag gives one version: `…/releases/download/v0.1.0/install.txt`.
+
+**2. Say where Odoo is.** Make a `pyproject.toml` in the directory with your modules:
+
+```text
+project/
+├── odoo/                 a clone of Odoo
+└── my_addons/
+    ├── pyproject.toml    the settings
+    └── sale_note/        your module
+```
+
+```toml
+[tool.om_mypy]
+odoo = "../odoo"
+addons = ["."]
+```
+
+**3. Run** in the directory with `pyproject.toml`:
+
+```bash
+om-mypy
+```
+
+The command checks all your modules and shows the file and the line of every mistake, or `Success` if there are none:
+
+```text
+sale_note/models/sale_order.py:9: error: Odoo model "sale.order.line" has no field "nmae"; did you mean "name"?  [odoo-field]
+sale_note/models/sale_order.py:15: error: Odoo model "res.partner" has no attribute "emial"; did you mean "email"?  [attr-defined]
+Found 2 errors in 1 file (checked 4 source files)
+```
+
+To check one module, name it: `om-mypy sale_note`. The first run takes longer, later ones use the cache.
+
+What next: [everything it finds](#what-it-finds), [hints in the editor](#editors),
+[your own settings of mypy](#your-own-settings-of-mypy), [how to switch a message off](#how-to-switch-a-message-off).
+
 ## What it finds
 
 ```python
@@ -58,42 +115,25 @@ views/sale_order.xml:14: error: Odoo model "sale.order" has no field "note_cuont
 ```
 
 All other messages are the usual ones of mypy: wrong arguments of methods, types that do not fit, `None` where nobody
-expects it. Messages are switched off as always: `# type: ignore[odoo-field]` or `disable_error_code` in the settings. In XML write
-`<!-- type: ignore -->` on the line.
+expects it.
 
-## Installation
+### How to switch a message off
 
-Python 3.10 or newer is required (3.12 for Odoo 20), on Linux or macOS. A ready `.whl` package has everything inside; to
-build the package from the directory of this repository you need [Rust](https://rustup.rs):
+- on one line of Python: `# type: ignore[odoo-field]`, the code is at the end of the message;
+- on one line of XML: `<!-- type: ignore -->`;
+- in the whole project: `disable_error_code` in the [settings of mypy](#your-own-settings-of-mypy).
 
-```bash
-pip install .
-```
+## Settings
 
-Install it into the environment that has the libraries of Odoo: then mypy knows their types as well.
-
-## Running
-
-Say where Odoo is in a `pyproject.toml` next to your modules:
-
-```toml
-[tool.om_mypy]
-odoo = "../odoo"
-addons = ["."]
-```
+The section `[tool.om_mypy]` of `pyproject.toml` has two keys:
 
 | Key | What to give |
 |---|---|
 | `odoo` | the directory that holds the package `odoo`: a clone of the Odoo repository or `site-packages`. The standard modules are added automatically |
 | `addons` | the directories that **hold** modules: yours and those of OCA. Without the key it is the directory of `pyproject.toml` |
 
-Paths are relative to the directory of `pyproject.toml`. Run the command there or in any directory below:
-
-```bash
-om-mypy
-```
-
-The command checks all modules in `addons`. You can name single modules and, after `--`, options of mypy:
+Paths are relative to the directory of `pyproject.toml`. Run the command there or in any directory below. It checks all
+modules in `addons`. You can name single modules and, after `--`, options of mypy:
 
 ```bash
 om-mypy sale_note -- --strict
@@ -180,6 +220,15 @@ All limits and how everything works: [docs/how-it-works.en.md](docs/how-it-works
 maturity of the project and a comparison with `odoo_typing`: [docs/quality.en.md](docs/quality.en.md).
 
 ## Development
+
+Ready packages are only for Linux. On macOS the plugin can be built from the code, but it has not been tested there. For
+this you need [Rust](https://rustup.rs) and git:
+
+```bash
+pip install git+https://github.com/TesaLazarenko/om_mypy.git
+```
+
+The tests:
 
 ```bash
 cargo test
