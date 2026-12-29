@@ -108,6 +108,31 @@ On 12 own the advantage is small: reading all of Odoo and mypy itself take most 
 `om_mypy` reads the whole module of the changed file again (36 standard: 76 files against 50): without the dependency on
 its own package the next run loses errors, so it stays.
 
+## `om_struct` 0.3.6 against 0.3.4
+
+Measurements of 2026-12-29 with the same code of the plugin. This is a separate series, so its numbers cannot be compared
+with the tables above. Medians: 5 runs for 12 own and 3 for the others; on one core 9, 7 and 7 runs, the variants took turns.
+
+| Set | Scenario | 0.3.4 | 0.3.6 |
+|---|---|---|---|
+| 12 own | first run, s | 6.92 | 6.90 |
+| | after a change, s | 1.16 | 1.13 |
+| | after a change on one core, processor time, s | 2.07 | 2.03 |
+| `sale_stock` | first run, s | 16.19 | 16.21 |
+| | after a change, s | 1.60 | 1.59 |
+| | after a change on one core, processor time, s | 2.53 | 2.48 |
+| 36 standard | first run, s | 45.13 | 44.69 |
+| | after a change, s | 3.70 | 3.60 |
+| | after a change on one core, processor time, s | 5.53 | 5.36 |
+
+- On one core a run after a change is 2–3 % faster. On all cores the difference is close to the error of measurement, an
+  unchanged run takes the same.
+- In `dmypy` reading the structure again after a change of a file now takes 35 ms instead of 90 (36 standard): `om_struct`
+  runs only the affected files again. This does not help a usual run, which starts from nothing each time.
+- The first run needs 1–2 % more memory; after a change 36 standard need 367 MB against 350.
+- The messages are the same on all three sets. So are all 3.6 million answers of the core about models, fields and data
+  files of all modules of Odoo 17–20.
+
 ## How to read the comparison with Python
 
 - **They do not check the same.** The number of errors: 12 own – 103 against 105, `sale_stock` – 11 against 22,

@@ -280,8 +280,8 @@ dependencies = [
 
 [[package]]
 name = "om_struct"
-version = "0.3.4"
-source = "git+https://github.com/TesaLazarenko/om_struct.git?tag=v0.3.4#f46614c922036b5d463447e333fb03b05589f8cb"
+version = "0.3.6"
+source = "git+https://github.com/TesaLazarenko/om_struct.git?tag=v0.3.6#3df110b413124f20c06deccebbf60385499375bc"
 dependencies = [
  "hashbrown",
  "memchr",
