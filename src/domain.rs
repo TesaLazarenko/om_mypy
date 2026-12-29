@@ -174,6 +174,12 @@ fn wrong_keys(
     Some(wrong_key(field, keys, wrong))
 }
 
+/// Why a selection has no such key.
+pub(crate) fn unknown_key(field: &str, keys: &[String], key: &str) -> Option<String> {
+    let is_known = keys.is_empty() || key.is_empty() || keys.iter().any(|known| known == key);
+    (!is_known).then(|| wrong_key(field, keys, key))
+}
+
 pub(crate) fn wrong_key(field: &str, keys: &[String], key: &str) -> String {
     format!(
         "\"{key}\" is not a key of the selection \"{field}\" ({})",

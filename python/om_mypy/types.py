@@ -27,7 +27,7 @@ from mypy.types import (
 )
 
 from om_mypy._native import Core, FieldType, Records
-from om_mypy.written import Written
+from om_mypy.nodes import Tree
 
 BASES = frozenset({"odoo.models.BaseModel", "odoo.orm.models.BaseModel"})
 ENVIRONMENTS = frozenset({"odoo.api.Environment", "odoo.orm.environments.Environment"})
@@ -88,14 +88,14 @@ class Types:
         )
         self.is_analyzing = False
         self.used: dict[str, set[str]] = {}
-        self._written: tuple[MypyFile, Written] | None = None
+        self._tree: Tree | None = None
         self._lookup = lookup
         self._models: dict[str, str | None] = {}
         self._records: dict[tuple[str, str], TypeInfo] = {}
 
     def forget(self) -> None:
         """Drops what older sources told."""
-        self._written = None
+        self._tree = None
         self._models.clear()
         self._records.clear()
 
@@ -105,14 +105,11 @@ class Types:
             self._models[name] = self.core.model_of(name)
         return self._models[name]
 
-    def written(self, tree: MypyFile) -> Written:
-        """What a file writes; mypy checks one file at a time."""
-        if self._written is None or self._written[0] is not tree:
-            self._written = (
-                tree,
-                Written(tree, self.core.popped(tree.path), self.core.closed(tree.path)),
-            )
-        return self._written[1]
+    def tree(self, file: MypyFile) -> Tree:
+        """The places of expressions in a file; mypy checks one file at a time."""
+        if self._tree is None or self._tree.file is not file:
+            self._tree = Tree(file)
+        return self._tree
 
     def viewer(self, file: str) -> str:
         """The module of Odoo whose view a file has; empty for a file outside of modules."""

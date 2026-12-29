@@ -6,6 +6,7 @@
 //! `om_struct` knows what models consist of, this crate decides what mypy needs from it, and the
 //! package `om_mypy` hands the answer over to mypy.
 
+mod calls;
 mod check;
 mod compared;
 mod controllers;
@@ -20,11 +21,13 @@ mod made;
 mod names;
 mod opened;
 mod orm;
+mod reader;
 mod searches;
 mod source;
 mod sql;
 mod stamp;
 mod stub;
+mod written;
 mod xml;
 
 /// The compiled part of the package `om_mypy`.
@@ -38,6 +41,8 @@ mod _native {
     #[expect(non_upper_case_globals, reason = "a name of Python")]
     const __version__: &str = env!("CARGO_PKG_VERSION");
 
+    #[pymodule_export]
+    use crate::calls::Checked;
     #[pymodule_export]
     use crate::check::Finding;
     #[pymodule_export]

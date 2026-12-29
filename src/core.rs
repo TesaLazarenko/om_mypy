@@ -19,17 +19,18 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use om_struct::{
     DefinitionRef, Gap, Lookup, MemberContent, ModelKind, ModelRef, ModuleRef, Project, Snapshot,
-    Value, Version, View,
+    Version, View,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::calls::{Call, Checked, Given, clean_id};
 use crate::check::{Check, Finding, model_name};
 use crate::compared::Kinds;
 use crate::controllers;
 use crate::data;
-use crate::domain::{Place, wrong_key};
+use crate::domain::{Place, unknown_key};
 use crate::field::{self, FieldType};
 use crate::hooks::{self, Hook};
 use crate::layout::{Laid, Stubs, lay_out, unavailable};
@@ -37,9 +38,11 @@ use crate::lines::Span;
 use crate::made::Makers;
 use crate::names::{Walk, hint, no_field, walk};
 use crate::orm;
+use crate::reader;
 use crate::searches::{self, Searches};
 use crate::source::{Source, Spot};
 use crate::stub::stub;
+use crate::written::Written;
 use crate::xml::{self, DataFinding};
 
 /// A message with its error code.
@@ -69,6 +72,8 @@ struct State {
     began: i64,
     views: HashMap<String, Option<View>>,
     sources: HashMap<PathBuf, Arc<Source>>,
+    /// The values of the file that mypy checks now.
+    written: Option<(String, Arc<Written>)>,
     field_classes: Vec<String>,
     /// The names that classes in directories of tests give to models; read when asked for.
     test_models: Option<Arc<HashSet<String>>>,
@@ -165,6 +170,7 @@ impl State {
             snapshot,
             views: HashMap::new(),
             sources: HashMap::new(),
+            written: None,
         }
     }
 }
@@ -226,6 +232,70 @@ impl Core {
             Arc::new(Source::new(&text))
         });
         Arc::clone(source)
+    }
+
+    /// Why a selection has no such key.
+    pub(crate) fn key_error(
+        &self,
+        module: &str,
+        model: &str,
+        name: &str,
+        key: &str,
+    ) -> Option<String> {
+        unknown_key(name, &self.field(module, model, name)?.keys?, key)
+    }
+
+    /// Why a file cannot refer to a record, unless it asks for the module of the record.
+    pub(crate) fn record_error(
+        &self,
+        module: &str,
+        id: &str,
+        wanted: &str,
+        path: &str,
+    ) -> Option<Complaint> {
+        let owner = id.split('.').next().unwrap_or_default();
+        if self.is_asked(path, owner) || self.is_asked(path, id) {
+            return None;
+        }
+        if !self.sees(module, owner) && self.asks_for_module(path, owner) {
+            return None;
+        }
+        if self.snapshot().module(owner).is_none() && self.asks_for_strange(path) {
+            return None;
+        }
+        self.missing_record(module, id, wanted)
+    }
+
+    /// The values of a file; mypy checks one file at a time.
+    fn written(&self, path: &str) -> Arc<Written> {
+        if let Some((known, written)) = &lock(&self.state).written
+            && known == path
+        {
+            return Arc::clone(written);
+        }
+        let closed = &self.source(path).closed;
+        let text = fs::read_to_string(path).unwrap_or_default();
+        let written = Arc::new(reader::read(&text, closed));
+        lock(&self.state).written = Some((path.to_owned(), Arc::clone(&written)));
+        written
+    }
+
+    /// Checks something in a file of a module.
+    fn checked(&self, module: &str, path: &str, check: impl FnOnce(&mut Call<'_>)) -> Checked {
+        let Some(view) = self.view(module) else {
+            return Checked::default();
+        };
+        let mut call = Call {
+            core: self,
+            module,
+            path,
+            view,
+            source: self.source(path),
+            written: self.written(path),
+            found: Checked::default(),
+        };
+        check(&mut call);
+        call.found
     }
 
     /// Whether a model has the field or may have it.
@@ -1424,7 +1494,7 @@ impl Core {
     }
 
     /// The type of a field.
-    fn field(&self, module: &str, model: &str, name: &str) -> Option<FieldType> {
+    pub(crate) fn field(&self, module: &str, model: &str, name: &str) -> Option<FieldType> {
         let view = self.view(module)?;
         let field = view.model(model).found()?.field(name).found()?;
         Some(FieldType::new(&field, self.snapshot().version()))
@@ -1443,7 +1513,12 @@ impl Core {
     }
 
     /// The field at the end of a path and what is wrong with the path.
-    fn path(&self, module: &str, model: &str, path: &str) -> (Option<FieldType>, Option<String>) {
+    pub(crate) fn path(
+        &self,
+        module: &str,
+        model: &str,
+        path: &str,
+    ) -> (Option<FieldType>, Option<String>) {
         let view = self.view(module);
         let start = view
             .as_ref()
@@ -1512,7 +1587,7 @@ impl Core {
 
     /// What the columns of `_read_group` hold, for each group and aggregate, and what is wrong
     /// with them. No type means that only code knows it.
-    fn group(
+    pub(crate) fn group(
         &self,
         module: &str,
         model: &str,
@@ -1542,21 +1617,6 @@ impl Core {
         columns.into_iter().map(column).collect()
     }
 
-    /// Why a selection has no such key.
-    pub(crate) fn key_error(
-        &self,
-        module: &str,
-        model: &str,
-        name: &str,
-        key: &str,
-    ) -> Option<String> {
-        let keys = self.field(module, model, name)?.keys?;
-        if keys.is_empty() || key.is_empty() || keys.iter().any(|known| known == key) {
-            return None;
-        }
-        Some(wrong_key(name, &keys, key))
-    }
-
     /// What is wrong with the texts that a file sets a selection to or compares it with.
     #[expect(clippy::needless_pass_by_value, reason = "Python gives the place away")]
     fn key_errors(&self, module: &str, model: &str, path: &str, spot: Spot) -> Vec<String> {
@@ -1574,14 +1634,77 @@ impl Core {
             .collect()
     }
 
-    /// Where keys leave the variables of dicts in a file, and the keys.
-    fn popped(&self, path: &str) -> Vec<Spot> {
-        self.source(path).popped.clone()
+    /// The methods of records whose arguments [`Core::check_call`] checks.
+    #[staticmethod]
+    fn is_call_checked(method: &str) -> bool {
+        orm::is_checked(method)
     }
 
-    /// The variables of a file with a dict that only its function changes.
-    fn closed(&self, path: &str) -> Vec<Spot> {
-        self.source(path).closed.clone()
+    /// Checks what a method of records gets. The place is a module and a file of it.
+    #[expect(clippy::needless_pass_by_value, reason = "Python gives the names away")]
+    fn check_call(
+        &self,
+        place: (String, String),
+        model: &str,
+        method: &str,
+        given: Given,
+    ) -> Checked {
+        self.checked(&place.0, &place.1, |call| call.check(model, method, &given))
+    }
+
+    /// Checks the values for new records of a model.
+    #[expect(clippy::needless_pass_by_value, reason = "Python gives the names away")]
+    fn check_values(&self, place: (String, String), model: &str, span: Span) -> Checked {
+        self.checked(&place.0, &place.1, |call| {
+            if let Some(id) = call.written.at(span) {
+                call.values(model, id, span.0);
+            }
+        })
+    }
+
+    /// Checks `record["name"] = value`.
+    #[expect(clippy::needless_pass_by_value, reason = "Python gives the names away")]
+    fn check_item(
+        &self,
+        place: (String, String),
+        model: &str,
+        name: &str,
+        span: Span,
+    ) -> Option<Checked> {
+        let field = self.field(&place.0, model, name)?;
+        Some(self.checked(&place.0, &place.1, |call| {
+            if let Some(id) = call.written.at(span) {
+                call.field_value(model, (name, field), id);
+            }
+        }))
+    }
+
+    /// Checks the records in `record.name = value`; gives the place of the value too.
+    #[expect(clippy::needless_pass_by_value, reason = "Python gives the names away")]
+    fn check_assigned(
+        &self,
+        place: (String, String),
+        field: &FieldType,
+        spot: Spot,
+    ) -> Option<(Span, Checked)> {
+        let written = self.written(&place.1);
+        let value = *written.set.get(&spot)?;
+        let checked = self.checked(&place.0, &place.1, |call| call.related(field, value));
+        Some((written.node(value).span, checked))
+    }
+
+    /// Whether a file puts something under the key into any dict, and whether the dict in the
+    /// variable at the place gets keys that only running code knows.
+    fn is_key_written(&self, path: &str, key: &str, line: usize, column: usize) -> (bool, bool) {
+        let written = self.written(path);
+        let variable = written.variable_at((line, column));
+        let is_refilled = variable.is_some_and(|one| one.is_refilled);
+        (written.keys.contains(key), is_refilled)
+    }
+
+    /// The places of all values that the dict in the variable at a place ever holds under a key.
+    fn kept(&self, path: &str, key: &str, line: usize, column: usize) -> Vec<Span> {
+        self.written(path).kept((line, column), key)
     }
 
     /// The assignments in the methods of a class that mypy has to read in another way: the place,
@@ -1623,7 +1746,13 @@ impl Core {
     }
 
     /// Why a model surely has no such field, unless the file asks whether it has.
-    fn field_error(&self, module: &str, model: &str, name: &str, path: &str) -> Option<String> {
+    pub(crate) fn field_error(
+        &self,
+        module: &str,
+        model: &str,
+        name: &str,
+        path: &str,
+    ) -> Option<String> {
         let view = self.view(module)?;
         let found = view.model(model).found()?;
         if self.has_field(&found, name)
@@ -1654,24 +1783,20 @@ impl Core {
         Some((model, self.sees(module, &owner)))
     }
 
-    /// Whether the module is the other one or depends on it.
-    fn depends_on(&self, module: &str, other: &str) -> bool {
-        self.sees(module, other)
-    }
-
-    /// Why a file cannot refer to a record, unless it asks for the module of the record.
-    fn record_error(&self, module: &str, id: &str, wanted: &str, path: &str) -> Option<Complaint> {
+    /// Why `env.ref` cannot find a record. A call that is not sure of the record may name one of a
+    /// module that is not among the dependencies.
+    fn reference_error(
+        &self,
+        place: (String, String),
+        id: &str,
+        is_sure: bool,
+    ) -> Option<Complaint> {
+        let (module, path) = place;
         let owner = id.split('.').next().unwrap_or_default();
-        if self.is_asked(path, owner) || self.is_asked(path, id) {
+        if !is_sure && !self.sees(&module, owner) {
             return None;
         }
-        if !self.sees(module, owner) && self.asks_for_module(path, owner) {
-            return None;
-        }
-        if self.snapshot().module(owner).is_none() && self.asks_for_strange(path) {
-            return None;
-        }
-        self.missing_record(module, id, wanted)
+        self.record_error(&module, clean_id(id), "", &path)
     }
 
     /// Whether a file asks for a model, a field or a module that no source has: then it also
@@ -1738,31 +1863,6 @@ impl Core {
         check.run()
     }
 
-    /// What is wrong with the terms of a domain: tuples of a path, an operator and a value.
-    #[expect(clippy::needless_pass_by_value, reason = "Python gives the terms away")]
-    fn check_domain(
-        &self,
-        module: &str,
-        model: &str,
-        method: &str,
-        terms: Vec<Bound<'_, PyAny>>,
-    ) -> Vec<String> {
-        let terms: Vec<_> = terms.iter().map(to_value).collect();
-        let view = self.view(module);
-        let model = view.as_ref().and_then(|view| view.model(model).found());
-        match (view.as_ref(), model) {
-            (Some(view), Some(model)) => {
-                let place = Place {
-                    core: self,
-                    view,
-                    is_search: method != "filtered_domain",
-                };
-                place.check(model, &terms)
-            }
-            _ => Vec::new(),
-        }
-    }
-
     /// The keys of a row of `read` and the types of what they hold.
     fn row(
         &self,
@@ -1809,28 +1909,5 @@ impl Core {
     /// Which part of the plugin answers a question of mypy about a full name.
     fn hook(&self, question: &str, name: &str) -> Option<Hook> {
         hooks::hook(question, name, |class| self.model_of(class))
-    }
-}
-
-/// A literal of Python; anything else is a computed value.
-fn to_value(object: &Bound<'_, PyAny>) -> Value {
-    let items = |object: &Bound<'_, PyAny>| -> Vec<Value> {
-        let items = object.try_iter().into_iter().flatten();
-        items.flatten().map(|item| to_value(&item)).collect()
-    };
-    if object.is_none() {
-        Value::None
-    } else if let Ok(flag) = object.extract::<bool>() {
-        Value::Bool(flag)
-    } else if let Ok(number) = object.extract::<i64>() {
-        Value::Int(number)
-    } else if let Ok(text) = object.extract::<String>() {
-        Value::Str(text.into())
-    } else if object.is_instance_of::<pyo3::types::PyTuple>() {
-        Value::Tuple(items(object))
-    } else if object.is_instance_of::<pyo3::types::PyList>() {
-        Value::List(items(object))
-    } else {
-        Value::Computed("…".into())
     }
 }

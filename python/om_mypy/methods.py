@@ -5,8 +5,8 @@
 
 from __future__ import annotations
 
-import re
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Sequence
+from functools import cache
 
 from mypy.checker import TypeChecker
 from mypy.checkmember import analyze_member_access
@@ -17,24 +17,17 @@ from mypy.nodes import (
     ARG_POS,
     ARG_STAR2,
     CallExpr,
-    ConditionalExpr,
     Context,
-    DictExpr,
     Expression,
     IndexExpr,
-    IntExpr,
     LambdaExpr,
-    ListComprehension,
     ListExpr,
     MemberExpr,
     NameExpr,
-    OpExpr,
     RefExpr,
-    StarExpr,
     StrExpr,
     SuperExpr,
     TupleExpr,
-    UnaryExpr,
     Var,
 )
 from mypy.plugin import (
@@ -65,14 +58,16 @@ from mypy.types import (
 )
 from mypy.typevars import fill_typevars
 
-from om_mypy._native import FieldType
+from om_mypy._native import Checked, Core, FieldType
 from om_mypy.classes import CODES, own_classes
+from om_mypy.nodes import Span, span_of
 from om_mypy.types import BASES, Types, any_type, flatten
 
 DATE = "datetime.date"
 DEFAULT_DICT = "collections.defaultdict"
 STARTS = ("builtins.bool", "builtins.int")
 LEARNED = ("builtins.list", "builtins.set")
+# Methods whose first parameter Odoo leaves without a type or types too narrowly.
 VALUES = frozenset({"copy", "copy_data", "create", "new", "update", "write"})
 DOMAINS = frozenset(
     {
@@ -86,32 +81,6 @@ DOMAINS = frozenset(
         "search_read",
     }
 )
-# Methods that get an XML id, and how the name of the model of its record begins.
-ID_METHODS = {
-    "_for_xml_id": "ir.actions.",
-    "has_group": "res.groups",
-    "has_groups": "res.groups",
-    "user_has_groups": "res.groups",
-}
-ID_OPERATORS = ("=", "!=", "in", "not in", "child_of", "parent_of")
-LIST_OPERATORS = ("=", "!=", "in", "not in")
-X2MANY = ("one2many", "many2many")
-# Methods that group records, and their parameters with columns.
-GROUPS = frozenset(
-    {
-        "_read_group",
-        "_read_grouping_sets",
-        "formatted_read_group",
-        "formatted_read_grouping_sets",
-        "read_group",
-    }
-)
-COLUMNS = ("groupby", "grouping_sets", "aggregates", "fields")
-# A column of the old `read_group`: `amount`, `amount:sum`, `total:sum(amount)`.
-OLD_COLUMN = re.compile(r"(\w+)(?::\w+(?:\((\w+)\))?)?")
-LAMBDAS = frozenset({"filtered", "grouped", "mapped", "sorted"})
-# Where calls take a list of fields.
-FIELD_LISTS = {"read": 0, "fetch": 0, "search_read": 1, "search_fetch": 1}
 
 
 class Place:
@@ -123,8 +92,6 @@ class Place:
         self.api = api
         self.file = api.tree.fullname
         self.module = types.viewer(self.file)
-        self.written = types.written(api.tree)
-        self.makes_new = False  # Whether the values are for `new`.
 
     def fail(self, code: str, message: str, place: Context) -> None:
         """Reports once: for `x in y` mypy reads `x` again with one more watcher of errors, and
@@ -147,6 +114,10 @@ class Place:
                 return True  # It keeps no messages, and one more tells it nothing.
             shown += watcher._filtered or []
         return any(one.line == line and one.message == message for one in shown)
+
+    def find(self, span: Span) -> Expression | None:
+        """The expression at a place."""
+        return self.types.tree(self.api.tree).find(span)
 
     def kind(self, expression: Expression) -> ProperType | None:
         """The type that mypy has already found."""
@@ -311,7 +282,6 @@ def checked_reference(types: Types, ctx: MethodSigContext) -> FunctionLike:
     _check_id(
         Place(types, ctx.api),
         _first(ctx.args),
-        "",
         is_sure=_is_sure(ctx.args, ctx.default_signature.arg_names),
     )
     return ctx.default_signature
@@ -345,13 +315,17 @@ def _read_value(types: Types, ctx: MethodContext) -> Type | None:
     if not isinstance(row, Instance) or not row.extra_attrs or not isinstance(key, StrExpr):
         return None
     place = Place(types, ctx.api)
-    if place.written.is_key_written(key.value):
+    context = ctx.context
+    base = context.base if isinstance(context, IndexExpr) else key
+    is_written, may_be_written = types.core.is_key_written(
+        place.api.path, key.value, base.line, base.column
+    )
+    if is_written:
         return None
     kinds = row.extra_attrs.attrs
     if found := kinds.get(f"[{key.value}]"):
         return found
-    context = ctx.context
-    if isinstance(context, IndexExpr) and not place.written.may_get_keys(context.base):
+    if isinstance(context, IndexExpr) and not may_be_written:
         names = ", ".join(name.strip("[]") for name in kinds)
         place.fail("odoo-field", f'"{key.value}" is not among the fields read: {names}', key)
     return None
@@ -367,7 +341,9 @@ def _kept(types: Types, ctx: MethodContext) -> Type | None:
     if not isinstance(owner, NameExpr) or not isinstance(key, StrExpr):
         return None
     place = Place(types, ctx.api)
-    kinds = [place.kind(value) for value in place.written.values(owner, key.value) or []]
+    spans = types.core.kept(place.api.path, key.value, owner.line, owner.column)
+    values = [place.find(span) for span in spans]
+    kinds = [place.kind(value) if value else None for value in values]
     plain = [one for one in kinds if isinstance(one, Instance) and not one.args]
     if not plain or len(plain) != len(kinds) or len({one.type for one in plain}) != 1:
         return None
@@ -396,23 +372,18 @@ def _without_object(typ: Type, depth: int) -> Type:
 
 def reference_id(types: Types, ctx: MethodContext) -> Type:
     """`self.ref("base.main_partner")` of tests gives the number of the record."""
-    _check_id(Place(types, ctx.api), _first(ctx.args), "", is_sure=True)
+    _check_id(Place(types, ctx.api), _first(ctx.args), is_sure=True)
     return ctx.default_return_type
 
 
-def _check_id(place: Place, first: Expression | None, wanted: str, *, is_sure: bool) -> None:
-    """Checks the XML id that a call gets first; `wanted` begins the name of its model. A call that
-    is not sure of the record may name one of a module that is not among the dependencies."""
+def _check_id(place: Place, first: Expression | None, *, is_sure: bool) -> None:
+    """Checks the XML id that a call gets first."""
     if not isinstance(first, StrExpr) or not place.module:
         return
-    text = first.value
-    if not is_sure and not place.types.core.depends_on(place.module, text.partition(".")[0]):
-        return
-    for id in text.split(",") if wanted == "res.groups" else [text]:
-        clean = id.strip().removeprefix("!")
-        error = place.types.core.record_error(place.module, clean, wanted, place.api.path)
-        if error:
-            place.fail(error[0], error[1], first)
+    where = place.module, place.api.path
+    error = place.types.core.reference_error(where, first.value, is_sure)
+    if error:
+        place.fail(error[0], error[1], first)
 
 
 def converted(ctx: MethodContext) -> Type:
@@ -541,18 +512,28 @@ def attribute(types: Types, owner: str, name: str, ctx: AttributeContext) -> Typ
 def _assignable(place: Place, field: FieldType, name: str, at: Context) -> Type:
     """What an assignment to a field takes; Odoo converts texts such as `"5"` to numbers."""
     accepted = place.types.accepted(place.file, field)
-    value = place.written.value(at) if isinstance(at, Expression) else None
-    if value and field.comodel and place.module:
-        with place.api.msg.filter_errors():
-            place.api.expr_checker.accept(value)  # mypy reads the target before the value.
-        if field.kind in X2MANY:
-            _check_commands(place, field.comodel, value, value.line)
-        else:
-            _check_ids(place, field.comodel, value)
+    if field.comodel and place.module and at.column >= 0:
+        _check_assigned(place, place.module, field, (at.line, at.column, name))
     is_number = field.value in ("int", "float") and at.column >= 0
     if is_number and place.types.core.is_set_to_number(place.api.path, (at.line, at.column, name)):
         return UnionType.make_union([accepted, place.types.named("str")])
     return accepted
+
+
+def _check_assigned(
+    place: Place, module: str, field: FieldType, spot: tuple[int, int, str]
+) -> None:
+    """Checks the records in `record.name = value`."""
+    found = place.types.core.check_assigned((module, place.api.path), field, spot)
+    if found is None:
+        return
+    span, checked = found
+    is_asking = checked.values or checked.ids
+    value = place.find(span) if is_asking else None
+    if value:
+        with place.api.msg.filter_errors():
+            place.api.expr_checker.accept(value)  # mypy reads the target before the value.
+    _answer(place, module, checked)
 
 
 def assigned(types: Types, ctx: AttributeContext) -> Type:
@@ -674,7 +655,7 @@ def result(types: Types, name: str, ctx: MethodContext) -> Type:
     model = types.model_of_type(receiver)
     default = ctx.default_return_type
     if model and place.module:
-        _check_call(place, model, name, ctx)
+        _check_call(place, place.module, model, name, ctx)
     if name in ("mapped", "grouped") and model:
         return _mapped(place, model, name, receiver, ctx)
     if name == "_read_group" and model:
@@ -817,14 +798,15 @@ def _row(place: Place, model: str, ctx: MethodContext) -> Type:
         for name, value in zip(called, values, strict=True)
         if "load" in (formal, name)
     ]
-    load = _plain(loads[0]) if loads else "_classic_read"
-    return types.row(types.core.row(place.module, model, names, load=_load(load)))
+    load = _load(loads[0]) if loads else "names"
+    return types.row(types.core.row(place.module, model, names, load=load))
 
 
-def _load(load: object) -> str:
-    if load is ...:
-        return "unclear"
-    return "names" if load == "_classic_read" else "ids"
+def _load(load: Expression) -> str:
+    if isinstance(load, StrExpr):
+        return "names" if load.value == "_classic_read" else "ids"
+    is_empty = isinstance(load, NameExpr) and load.name in ("False", "None")
+    return "ids" if is_empty else "unclear"
 
 
 def _passed(ctx: MethodContext, name: str) -> list[Expression]:
@@ -834,324 +816,103 @@ def _passed(ctx: MethodContext, name: str) -> list[Expression]:
     return []
 
 
-def _check_call(place: Place, model: str, name: str, ctx: MethodContext) -> None:
-    """Checks the names of fields that a call passes as texts."""
-    first = ctx.args[0] if ctx.args else []
-    place.makes_new = name == "new"
-    for expression in first if name in VALUES else []:
-        check_values(place, model, expression, expression.line)
-        for key, value in place.written.given_items(expression, expression.line):
-            if isinstance(key, StrExpr) and place.types.core.field(place.module, model, key.value):
-                _check_value(place, model, key, value)
-    if name in ID_METHODS:
-        _check_id(place, _first(ctx.args), ID_METHODS[name], is_sure=True)
+def _check_call(place: Place, module: str, model: str, name: str, ctx: MethodContext) -> None:
+    """Checks the names of fields and the values that a call passes."""
     if name in ("__getitem__", "__setitem__"):
-        _check_item(place, model, ctx)
-    if name in GROUPS:
-        _check_columns(place, model, ctx)
-    for expression in first if name in DOMAINS or name in GROUPS else []:
-        _check_domain(place, model, name, expression)
-    _check_paths(place, model, name, ctx)
+        _check_item(place, module, model, ctx)
+    if not _is_checked(name) or not any(ctx.args):
+        return
+    given = [
+        (parameter, [span_of(one) for one in values])
+        for parameter, values in zip(ctx.callee_arg_names, ctx.args, strict=True)
+    ]
+    checked = place.types.core.check_call((module, place.api.path), model, name, given)
+    method = name if name in ("filtered_domain", "new") else "search"
+    _answer(place, module, checked, (model, method))
 
 
-def _check_item(place: Place, model: str, ctx: MethodContext) -> None:
+@cache
+def _is_checked(method: str) -> bool:
+    return Core.is_call_checked(method)
+
+
+def _check_item(place: Place, module: str, model: str, ctx: MethodContext) -> None:
     """Checks `record["name"]` and `record["name"] = value`."""
     key = ctx.args[0][0]
     base = place.kind(ctx.context.base) if isinstance(ctx.context, IndexExpr) else None
     # `values["lines"]["name"]`: of the types that the dict holds, only one is of records.
     if not isinstance(key, StrExpr) or isinstance(base, UnionType):
         return
+    core = place.types.core
     if len(ctx.args) > 1:
-        _check_value(place, model, key, ctx.args[1][0])
-        return
-    error = place.types.core.field_error(place.module, model, key.value, place.api.path)
+        where = module, place.api.path
+        checked = core.check_item(where, model, key.value, span_of(ctx.args[1][0]))
+        if checked:
+            _answer(place, module, checked)
+            return
+    error = core.field_error(module, model, key.value, place.api.path)
     if error:
         place.fail("odoo-field", error, key)
 
 
-def _check_paths(place: Place, model: str, name: str, ctx: MethodContext) -> None:
-    """Checks orders and lists of fields."""
-    first = ctx.args[0] if ctx.args else []
-    orders: list[Expression] = []
-    paths: list[Expression] = []
-    if name == "sorted":
-        orders = first
-    elif name in LAMBDAS:
-        paths = first
-    elif name in DOMAINS and not name.endswith("read_group"):
-        orders = _passed(ctx, "order")
-    if name in FIELD_LISTS:
-        paths = ctx.args[FIELD_LISTS[name]] if FIELD_LISTS[name] < len(ctx.args) else []
-    for expression in orders:
-        _check_order(place, model, expression)
-    for expression in paths:
-        for text, item in place.texts(expression):
-            if text:
-                _check_path(place, model, text, item)
-
-
-def _check_order(place: Place, model: str, expression: Expression) -> None:
-    """Checks the fields of `"date desc, id"`."""
-    for term in expression.value.split(",") if isinstance(expression, StrExpr) else []:
-        words = term.split()
-        if words:
-            _check_path(place, model, words[0].split(":")[0], expression)
-
-
-def _check_path(place: Place, model: str, path: str, expression: Context) -> None:
-    _, error = place.types.core.path(place.module, model, path)
-    core, file = place.types.core, place.api.path
-    if error and not any(core.is_asked(file, name) for name in path.split(".")):
-        place.fail("odoo-field", error, expression)
-
-
-def _check_columns(place: Place, model: str, ctx: MethodContext) -> None:
-    """Checks the fields that groups and aggregates name."""
-    for name in COLUMNS:
-        waiting = [*_passed(ctx, name)]
-        while waiting:
-            expression = waiting.pop()
-            if isinstance(expression, (ListExpr, TupleExpr)):
-                waiting += expression.items
-            if not isinstance(expression, StrExpr):
-                continue
-            column = expression.value
-            if name == "fields":
-                match = OLD_COLUMN.fullmatch(column)
-                column = (match[2] or match[1]) if match else "id"
-            _check_column(place, model, column, expression)
-    for expression in _passed(ctx, "order"):
-        for term in expression.value.split(",") if isinstance(expression, StrExpr) else []:
-            if words := term.split():
-                _check_column(place, model, words[0], expression)
-
-
-def _check_column(place: Place, model: str, column: str, expression: Context) -> None:
-    [(_, _, error)] = place.types.core.group(place.module, model, [column])
-    if error and not place.types.core.is_asked(place.api.path, column):
-        place.fail(error[0], error[1], expression)
-
-
-def _check_domain(place: Place, model: str, method: str, expression: Expression) -> None:
+def _answer(
+    place: Place, module: str, checked: Checked, call: tuple[str, str] = ("", "search")
+) -> None:
+    """Shows the mistakes that the core has found, and tells it the types that it asks about."""
     core = place.types.core
-    for path, term, item in _terms(place, expression, expression.line):
-        if isinstance(path, StrExpr) and core.is_asked(place.api.path, path.value):
-            continue
-        for message in core.check_domain(place.module, model, method, [term]):
-            place.fail("odoo-domain", message, item)
-        parts = item.args if isinstance(item, CallExpr) else getattr(item, "items", [])
-        if isinstance(path, StrExpr) and len(parts) == 3:
-            _check_compared(place, model, path.value, parts[1], parts[2])
-            _check_kinds(place, (place.module, model, method), (path.value, parts[1]), parts[2])
+    for code, message, span in checked.findings:
+        place.fail(code, message, _context(span))
+    for span, model, name, field in checked.values:
+        value = place.find(span)
+        if value:
+            _check_value(place, module, (model, name, field), value, makes_new=call[1] == "new")
+    for owner, span, wanted, code in checked.ids:
+        records = place.find(owner)
+        kind = place.kind(records) if records else None
+        found = place.types.model_of_type(kind) if kind else None
+        error = core.ids_error(module, wanted, found) if found and found != wanted else None
+        if error:
+            place.fail(code, error, _context(span))
+    for span, path, operator in checked.compared:
+        value = place.find(span)
+        kind = place.kind(value) if value else None
+        if kind:
+            where = module, *call
+            error = core.compared_error(where, (path, operator), place.types.names(kind))
+            if error:
+                place.fail("odoo-domain", error, _context(span))
 
 
-def _check_compared(
-    place: Place, model: str, path: str, operator: Expression, value: Expression
-) -> None:
-    """Checks the ids in `("partner_id", "=", record.id)`."""
-    if not isinstance(operator, StrExpr) or operator.value not in ID_OPERATORS:
-        return
-    before, _, last = path.rpartition(".")
-    wanted: str | None = model
-    if name := before if last == "id" else path:
-        field, _ = place.types.core.path(place.module, model, name)
-        wanted = field.comodel if field else None
-    if wanted:
-        _check_ids(place, wanted, value, "odoo-domain")
-
-
-def _check_kinds(
-    place: Place, where: tuple[str, str, str], term: tuple[str, Expression], value: Expression
-) -> None:
-    """Checks the type of the value in `("size", "=", value)`; the core reads literals itself."""
-    path, operator = term
-    if not isinstance(operator, StrExpr):
-        return
-    if isinstance(value, (ListExpr, TupleExpr)) and operator.value in LIST_OPERATORS:
-        for item in value.items:
-            if not isinstance(item, (ListExpr, StarExpr, TupleExpr)):
-                _check_kinds(place, where, (path, StrExpr("=")), item)
-        return
-    kind = place.kind(value) if _plain(value) is ... else None
-    if kind is None or place.written.is_reassigned(value):
-        return
-    error = place.types.core.compared_error(where, (path, operator.value), place.types.names(kind))
-    if error:
-        place.fail("odoo-domain", error, value)
-
-
-def _terms(
-    place: Place, domain: Expression, line: int
-) -> Iterator[tuple[Expression | None, object, Expression]]:
-    """The first items of the terms, their values and themselves."""
-    for part, seen in place.written.parts(domain, line):
-        items = part.items if isinstance(part, (ListExpr, TupleExpr)) else []
-        if isinstance(part, ListComprehension):
-            items = [part.generator.left_expr]
-        for item in items:
-            if isinstance(item, StarExpr):
-                yield from _terms(place, item.expr, seen)
-            elif isinstance(item, (TupleExpr, ListExpr)):
-                yield (item.items[0] if item.items else None), _plain(item), item
-        if isinstance(part, UnaryExpr):
-            yield from _terms(place, part.expr, seen)
-        if not isinstance(part, CallExpr) or not isinstance(part.callee, RefExpr):
-            continue
-        name = part.callee.fullname.rpartition(".")[2]
-        if isinstance(part.callee, MemberExpr):
-            name = part.callee.name
-        if name == "Domain" and len(part.args) == 3:
-            yield part.args[0], tuple(map(_plain, part.args)), part
-        elif name == "Domain" and len(part.args) == 1:
-            yield from _terms(place, part.args[0], seen)
-        elif name in ("AND", "OR") and part.args and isinstance(part.args[0], ListExpr):
-            for one in part.args[0].items:
-                yield from _terms(place, one, seen)
-
-
-def _plain(expression: Expression) -> object:
-    """The value of a literal; the ellipsis stands for what only running code knows."""
-    if isinstance(expression, (StrExpr, IntExpr)):
-        return expression.value
-    if isinstance(expression, TupleExpr):
-        return tuple(_plain(item) for item in expression.items)
-    if isinstance(expression, ListExpr):
-        return [_plain(item) for item in expression.items]
-    if isinstance(expression, NameExpr) and expression.name in ("True", "False", "None"):
-        return {"True": True, "False": False, "None": None}[expression.name]
-    if isinstance(expression, UnaryExpr) and isinstance(expression.expr, IntExpr):
-        return -expression.expr.value
-    return ...
-
-
-def check_values(place: Place, model: str, expression: Expression, line: int) -> None:
-    """Checks the names and the values in `{"name": value}` and in lists of such dicts, as they
-    are at a line."""
-    removed = place.written.removed(expression)
-    _check_items(place, model, place.written.items(expression, line), removed)
-    for part, seen in place.written.parts(expression, line):
-        if isinstance(part, ListExpr):
-            for item in part.items:
-                check_values(place, model, item, seen)
-        elif isinstance(part, ListComprehension):
-            check_values(place, model, part.generator.left_expr, seen)
-        elif isinstance(part, DictExpr):
-            _check_items(place, model, part.items, removed)
-
-
-def _check_items(
+def _check_value(
     place: Place,
-    model: str,
-    items: Iterable[tuple[Expression | None, Expression]],
-    removed: set[str],
+    module: str,
+    target: tuple[str, str, FieldType],
+    value: Expression,
+    *,
+    makes_new: bool,
 ) -> None:
-    """Checks the keys and values of a dict, except for the keys that the code takes out."""
-    for key, value in items:
-        if isinstance(key, StrExpr) and key.value not in removed:
-            _check_value(place, model, key, value)
-
-
-def _check_value(place: Place, model: str, key: StrExpr, value: Expression) -> None:
-    types = place.types
-    field = types.core.field(place.module, model, key.value)
-    if field is None:
-        error = types.core.field_error(place.module, model, key.value, place.api.path)
-        if error:
-            place.fail("odoo-field", error, key)
-        return
-    if field.keys is not None and isinstance(value, StrExpr):
-        error = types.core.key_error(place.module, model, key.value, value.value)
-        if error:
-            place.fail("odoo-value", error, value)
-    if field.kind in X2MANY and field.comodel:
-        _check_commands(place, field.comodel, value, value.line)
-    elif field.comodel:
-        _check_ids(place, field.comodel, value)
+    """Checks whether the type of a value suits the field."""
+    model, name, field = target
     kind = place.kind(value)
-    if place.makes_new and field.kind == "many2one" and field.comodel and _is_dict(kind):
+    if makes_new and field.kind == "many2one" and field.comodel and _is_dict(kind):
         # `new({"partner_id": {"name": "x"}})`: the record it leads to is a new one too.
-        check_values(place, field.comodel, value, value.line)
+        where = module, place.api.path
+        checked = place.types.core.check_values(where, field.comodel, span_of(value))
+        _answer(place, module, checked, (field.comodel, "new"))
         return
-    if isinstance(kind, Overloaded):
+    if kind is None or isinstance(kind, Overloaded):
         return  # `cls.uid`: a property with a setter read from the class.
-    if isinstance(value, StrExpr) and field.value in ("int", "float") and _is_number(value.value):
-        return  # Odoo converts the text.
-    if kind and not types.may_take(place.file, field, kind):
-        _refuse(place, model, key.value, field, kind, value)
+    if not place.types.may_take(place.file, field, kind):
+        text = format_type(kind, place.api.options)
+        message = f'Field "{name}" of Odoo model "{model}" is {field.kind} and does not take {text}'
+        place.fail("odoo-value", message, value)
+
+
+def _context(span: Span) -> Context:
+    place = Context(span[0], span[1])
+    place.end_line, place.end_column = span[2:]
+    return place
 
 
 def _is_dict(kind: ProperType | None) -> bool:
     return isinstance(kind, Instance) and kind.type.fullname == "builtins.dict"
-
-
-def _is_number(text: str) -> bool:
-    try:
-        float(text)
-    except ValueError:
-        return False
-    return True
-
-
-def _refuse(
-    place: Place, model: str, name: str, field: FieldType, kind: Type, value: Expression
-) -> None:
-    text = format_type(kind, place.api.options)
-    message = f'Field "{name}" of Odoo model "{model}" is {field.kind} and does not take {text}'
-    place.fail("odoo-value", message, value)
-
-
-def _check_commands(place: Place, model: str, value: Expression, line: int) -> None:
-    """Checks the values inside of `(0, 0, {…})` and `Command.create({…})`."""
-    for part, seen in place.written.parts(value, line):
-        items = part.items if isinstance(part, (ListExpr, TupleExpr)) else []
-        if isinstance(part, ListComprehension):
-            items = [part.generator.left_expr]
-        for item in items:
-            _check_command(place, model, item, seen)
-
-
-def _check_command(place: Place, model: str, item: Expression, line: int) -> None:
-    """Checks one command, or all that `*commands` puts into the list."""
-    if isinstance(item, StarExpr):
-        _check_commands(place, model, item.expr, line)
-    elif isinstance(item, TupleExpr):
-        for one in item.items[1:]:
-            _check_ids(place, model, one)
-        if len(item.items) == 3:
-            check_values(place, model, item.items[2], line)
-    elif isinstance(item, CallExpr) and isinstance(item.callee, MemberExpr):
-        owner = item.callee.expr
-        if isinstance(owner, RefExpr) and owner.fullname.endswith(".Command"):
-            for argument in item.args:
-                _check_ids(place, model, argument)
-            for argument in item.args[-1:]:
-                check_values(place, model, argument, line)
-
-
-def _check_ids(place: Place, model: str, value: Expression, code: str = "odoo-value") -> None:
-    """Checks that `record.id` and `records.ids` are of the model that is wanted."""
-    for owner, item in _owners(place, value):
-        if error := place.types.core.ids_error(place.module, model, owner):
-            place.fail(code, error, item)
-
-
-def _owners(place: Place, value: Expression) -> Iterator[tuple[str, Expression]]:
-    """The models whose ids an expression gives."""
-    parts: list[Expression] = []
-    if isinstance(value, (ListExpr, TupleExpr)):
-        parts = value.items
-    elif isinstance(value, ListComprehension):
-        parts = [value.generator.left_expr]
-    elif isinstance(value, StarExpr):
-        parts = [value.expr]
-    elif isinstance(value, ConditionalExpr):
-        parts = [value.if_expr, value.else_expr]
-    elif isinstance(value, OpExpr) and value.op in ("or", "+", "and"):
-        parts = [value.right] if value.op == "and" else [value.left, value.right]
-    for part in parts:
-        yield from _owners(place, part)
-    if isinstance(value, MemberExpr) and value.name in ("id", "ids"):
-        kind = place.kind(value.expr)
-        model = place.types.model_of_type(kind) if kind else None
-        if model:
-            yield model, value

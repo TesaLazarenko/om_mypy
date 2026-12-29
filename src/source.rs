@@ -12,6 +12,7 @@ use ruff_text_size::TextSize;
 
 use crate::lines::Lines;
 use crate::opened::{Opened, opened};
+use crate::written::Start;
 
 /// An attribute in a file: the line, the column and the name.
 pub(crate) type Spot = (usize, usize, String);
@@ -31,8 +32,6 @@ pub(crate) struct Source {
     pub(crate) compared: HashSet<Spot>,
     /// Where the file reads what only the id of a new record has: `record.id.origin`.
     pub(crate) new_ids: HashSet<Spot>,
-    /// Where a key leaves the variable of a dict, and the key: `vals.pop("name")`.
-    pub(crate) popped: Vec<Spot>,
     /// The XML ids that the file refers to.
     pub(crate) ids: HashSet<String>,
     /// The modules whose records may be absent: `env.ref("sale.x", raise_if_not_found=False)`.
@@ -40,9 +39,9 @@ pub(crate) struct Source {
     /// The modules that the file looks for by name: `env["ir.module.module"]._get("sale")`,
     /// `….search([("name", "=", "sale")])`, `env.ref("base.module_sale")`.
     pub(crate) modules: HashSet<String>,
-    /// The variables of functions with a dict that nothing else can change: each `values = {…}`
+    /// Where functions fill variables with a dict that nothing else can change: each `values = {…}`
     /// whose name is then only read or written by key, asked for a method of a dict or returned.
-    pub(crate) closed: Vec<Spot>,
+    pub(crate) closed: HashSet<Start>,
     /// Where actions that open a window name their models, and the names:
     /// `{"type": "ir.actions.act_window", "res_model": "sale.order"}`.
     pub(crate) windows: Vec<Spot>,
@@ -232,17 +231,6 @@ impl Reader<'_> {
         (line, column, name.to_owned())
     }
 
-    fn pop(&mut self, call: &ExprCall) {
-        if let Expr::Attribute(function) = &*call.func
-            && function.attr.as_str() == "pop"
-            && let Expr::Name(owner) = &*function.value
-            && let Some(Expr::StringLiteral(key)) = call.arguments.args.first()
-        {
-            let spot = self.spot(owner.range.start(), key.value.to_str());
-            self.found.popped.push(spot);
-        }
-    }
-
     fn turn_on(&mut self, start: TextSize, key: &str) {
         if let Some(name) = key
             .strip_prefix("search_default_")
@@ -318,8 +306,8 @@ impl<'a> Visitor<'a> for Reader<'_> {
             uses.visit_body(&function.body);
             for name in uses.dicts {
                 if !uses.open.contains(name.id.as_str()) {
-                    let spot = self.spot(name.range.start(), name.id.as_str());
-                    self.found.closed.push(spot);
+                    let place = self.lines.place(name.range.start());
+                    self.found.closed.insert(place);
                 }
             }
         }
@@ -359,7 +347,6 @@ impl<'a> Visitor<'a> for Reader<'_> {
                 }
             }
             Expr::Call(call) => {
-                self.pop(call);
                 for keyword in &call.arguments.keywords {
                     if let Some(key) = &keyword.arg {
                         self.turn_on(keyword.range.start(), key.as_str());
@@ -477,6 +464,8 @@ impl<'a> Uses<'a> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use super::Source;
 
     const TEXT: &str = "
@@ -539,8 +528,7 @@ def f(self, key):
     return kept.get('a')
 ";
         let found = Source::new(text).closed;
-        let names: Vec<_> = found.iter().map(|(_, _, name)| name.as_str()).collect();
-        assert_eq!(names, ["kept"]);
+        assert_eq!(found, HashSet::from([(3, 4)]));
     }
 
     #[test]

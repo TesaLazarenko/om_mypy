@@ -61,3 +61,9 @@ class Mixin(models.AbstractModel):
 
     def _own(self):
         self.env["shop.numbered"].search([("partner_id", "=", self.id)])
+
+    def after_letters_of_several_bytes(self) -> None:
+        # ! Records of "res.partner" are wanted here, not ids of "res.users"  [odoo-value]
+        self.env["shop.item"].create({"name": "Їжак", "partner_id": self.env.user.id})
+        # ! Records of "res.partner" are wanted here, not ids of "res.users"  [odoo-value]
+        self.env["shop.item"].create({"name": "€", "partner_id": self.env.user.id})

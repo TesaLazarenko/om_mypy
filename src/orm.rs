@@ -32,6 +32,61 @@ const SAME_RECORDS: &[&str] = &[
     "with_user",
 ];
 
+/// Methods that get values of fields.
+pub(crate) const VALUES: [&str; 6] = ["copy", "copy_data", "create", "new", "update", "write"];
+
+/// Methods that get a domain first.
+pub(crate) const DOMAINS: [&str; 8] = [
+    "_read_group",
+    "_search",
+    "filtered_domain",
+    "read_group",
+    "search",
+    "search_count",
+    "search_fetch",
+    "search_read",
+];
+
+/// Methods that group records. They get a domain first too.
+pub(crate) const GROUPS: [&str; 5] = [
+    "_read_group",
+    "_read_grouping_sets",
+    "formatted_read_group",
+    "formatted_read_grouping_sets",
+    "read_group",
+];
+
+/// The parameters of [`GROUPS`] with columns.
+pub(crate) const COLUMNS: [&str; 4] = ["groupby", "grouping_sets", "aggregates", "fields"];
+
+/// How the name of the model begins whose XML id a method gets.
+pub(crate) fn record_wanted(method: &str) -> Option<&'static str> {
+    match method {
+        "_for_xml_id" => Some("ir.actions."),
+        "has_group" | "has_groups" | "user_has_groups" => Some("res.groups"),
+        _ => None,
+    }
+}
+
+/// Which argument of a method names fields.
+pub(crate) fn field_list(method: &str) -> Option<usize> {
+    match method {
+        "filtered" | "grouped" | "mapped" | "read" | "fetch" => Some(0),
+        "search_read" | "search_fetch" => Some(1),
+        _ => None,
+    }
+}
+
+/// Whether the plugin checks what a method of records gets.
+pub(crate) fn is_checked(method: &str) -> bool {
+    method == "sorted"
+        || VALUES.contains(&method)
+        || DOMAINS.contains(&method)
+        || GROUPS.contains(&method)
+        || record_wanted(method).is_some()
+        || field_list(method).is_some()
+}
+
 /// Methods whose parameters Odoo leaves without types or types more narrowly than it takes.
 const OPEN_SIGNATURES: &[&str] = &[
     "_read_group",
