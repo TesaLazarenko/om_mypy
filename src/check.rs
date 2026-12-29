@@ -48,7 +48,7 @@ impl Check<'_> {
                 MemberContent::Attribute => self.attribute(&member),
             }
         }
-        self.windows();
+        self.actions();
         self.found
     }
 
@@ -231,18 +231,24 @@ impl Check<'_> {
         }
     }
 
-    /// Checks the models that actions in the class open.
-    fn windows(&mut self) {
+    /// Checks the models that actions in the class open and the filters that they turn on.
+    fn actions(&mut self) {
         let extent = self.class.extent();
         let path = extent.path().to_string_lossy().into_owned();
         let source = self.core.source(&path);
-        for (line, column, model) in &source.windows {
+        let windows = source.windows.iter().filter_map(|spot| {
+            let error = self.core.model_error(self.module, &spot.2, &path)?;
+            Some((spot, error))
+        });
+        let searched = source.searched.iter().filter_map(|spot| {
+            let error = self.core.search_error(self.module, None, &spot.2)?;
+            Some((spot, ("odoo-field", error)))
+        });
+        for ((line, column, _), (code, message)) in windows.chain(searched) {
             let (Ok(line), Ok(column)) = (u32::try_from(*line), u32::try_from(*column)) else {
                 continue;
             };
-            if (extent.start_line()..=extent.end_line()).contains(&line)
-                && let Some((code, message)) = self.core.model_error(self.module, model, &path)
-            {
+            if (extent.start_line()..=extent.end_line()).contains(&line) {
                 self.found.push(Finding {
                     line,
                     column,

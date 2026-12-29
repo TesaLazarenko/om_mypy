@@ -30,3 +30,19 @@ class Tables(models.Model):
     def _compute_total(self):
         for table in self:
             table.total = table.size
+
+    def _open(self):
+        action = {
+            "type": "ir.actions.act_window",
+            "res_model": "shop.item",
+            # ! No search view has a filter or a field "slod"  [odoo-field]
+            "context": {"search_default_sold": 1, "search_default_slod": 1},
+        }
+        context = {"search_default_sold": 1}
+        # ! No search view has a filter or a field "slod"  [odoo-field]
+        context["search_default_slod"] = 1
+        # ! No search view has a filter or a field "slod"  [odoo-field]
+        self.with_context(search_default_sold=1, search_default_slod=1)
+        if self.env.context.get("search_default_read"):
+            return {}
+        return {**action, **context, "search_default_read": 1}

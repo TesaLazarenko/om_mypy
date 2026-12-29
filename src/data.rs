@@ -128,7 +128,7 @@ fn add_texts(files: &Expr, found: &mut Vec<String>) {
     }
 }
 
-fn full(module: &str, id: &str) -> String {
+pub(crate) fn full(module: &str, id: &str) -> String {
     if id.contains('.') {
         id.to_owned()
     } else {

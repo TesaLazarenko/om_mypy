@@ -232,7 +232,7 @@ impl<'v> Check<'v> {
                 self.on(node, "t-call", error);
             }
             if attribute.name() == "context" {
-                for error in self.default_errors(text) {
+                for error in self.context_errors(None, text) {
                     self.on(node, "context", ("odoo-field", error));
                 }
             }
@@ -245,17 +245,20 @@ impl<'v> Check<'v> {
         }
     }
 
-    /// What is wrong with the keys `default_…` of a context.
-    fn default_errors(&self, context: &str) -> Vec<String> {
-        let keys = context
-            .split(['"', '\''])
-            .zip(context.split(['"', '\'']).skip(1));
-        keys.filter(|(_, after)| after.trim_start().starts_with(':'))
-            .filter_map(|(key, _)| {
-                self.core
-                    .default_error(self.module, key.strip_prefix("default_")?)
-            })
-            .collect()
+    /// What is wrong with the keys `default_…` and `search_default_…` of a context for a model.
+    fn context_errors(&self, model: Option<&str>, context: &str) -> Vec<String> {
+        let parts = context.split(['"', '\'']);
+        let keys = parts.clone().zip(parts.skip(1));
+        let keys = keys.filter(|(_, after)| after.trim_start().starts_with(':'));
+        keys.filter_map(|(key, _)| {
+            if let Some(name) = key.strip_prefix("search_default_") {
+                self.core.search_error(self.module, model, name)
+            } else {
+                let name = key.strip_prefix("default_")?;
+                self.core.default_error(self.module, name)
+            }
+        })
+        .collect()
     }
 
     fn function(&mut self, node: Node<'_, '_>) {
@@ -421,7 +424,13 @@ impl<'v> Check<'v> {
             .all(|name| !node.has_attribute(*name));
         let text = node.text().unwrap_or_default().trim();
         if name == "context" && is_plain {
-            for error in self.default_errors(text) {
+            let mut around = node
+                .parent()
+                .into_iter()
+                .flat_map(|record| record.children());
+            let shown = around.find(|one| one.attribute("name") == Some("res_model"));
+            let shown = shown.and_then(|one| one.text()).map(str::trim);
+            for error in self.context_errors(shown, text) {
                 self.at(node, "odoo-field", error);
             }
         }

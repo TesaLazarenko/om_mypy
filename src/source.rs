@@ -39,6 +39,9 @@ pub(crate) struct Source {
     /// Where actions that open a window name their models, and the names:
     /// `{"type": "ir.actions.act_window", "res_model": "sale.order"}`.
     pub(crate) windows: Vec<Spot>,
+    /// Where contexts turn on filters, and the names of these: `{"search_default_mine": 1}`,
+    /// `context["search_default_mine"] = 1`, `with_context(search_default_mine=1)`.
+    pub(crate) searched: Vec<Spot>,
 }
 
 impl Source {
@@ -211,7 +214,22 @@ impl Reader {
         }
     }
 
+    fn turn_on(&mut self, start: TextSize, key: &str) {
+        if let Some(name) = key
+            .strip_prefix("search_default_")
+            .filter(|name| !name.is_empty())
+        {
+            let spot = self.spot(start, name);
+            self.found.searched.push(spot);
+        }
+    }
+
     fn open_window(&mut self, action: &ExprDict) {
+        for key in action.items.iter().filter_map(|item| item.key.as_ref()) {
+            if let Expr::StringLiteral(key) = key {
+                self.turn_on(key.range.start(), key.value.to_str());
+            }
+        }
         let text = |name: &str| {
             action
                 .items
@@ -298,8 +316,18 @@ impl<'a> Visitor<'a> for Reader {
                     self.found.new_ids.insert(spot);
                 }
             }
+            Expr::Subscript(item) if item.ctx.is_store() => {
+                if let Expr::StringLiteral(key) = &*item.slice {
+                    self.turn_on(key.range.start(), key.value.to_str());
+                }
+            }
             Expr::Call(call) => {
                 self.pop(call);
+                for keyword in &call.arguments.keywords {
+                    if let Some(key) = &keyword.arg {
+                        self.turn_on(keyword.range.start(), key.as_str());
+                    }
+                }
                 let name = match &*call.func {
                     Expr::Name(name) => name.id.as_str(),
                     Expr::Attribute(attribute) => attribute.attr.as_str(),

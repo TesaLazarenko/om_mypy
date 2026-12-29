@@ -32,6 +32,7 @@ use crate::layout::{Laid, Stubs, lay_out};
 use crate::made::Makers;
 use crate::names::{Walk, hint, no_field, walk};
 use crate::orm;
+use crate::searches::{self, Searches};
 use crate::source::{Source, Spot};
 use crate::stub::stub;
 use crate::xml::{self, DataFinding};
@@ -73,6 +74,8 @@ struct State {
     parameters: Option<Arc<BTreeSet<String>>>,
     /// The names of the fields of all models.
     fields: Option<Arc<BTreeSet<String>>>,
+    /// The search views of all modules.
+    searches: Option<Arc<Searches>>,
     /// The records of data files, by module.
     data: HashMap<String, Arc<data::Records>>,
     /// The files that may create other records, by module.
@@ -135,6 +138,7 @@ impl State {
             taken_out: None,
             parameters: None,
             fields: None,
+            searches: None,
             data: HashMap::new(),
             makers: HashMap::new(),
             lent: None,
@@ -351,6 +355,9 @@ impl Core {
             let source = Source::new(text);
             ids.extend(source.ids.iter().cloned());
             asked.extend(self.asked_modules(&source));
+            for (_, _, name) in &source.searched {
+                self.search_error(module.name(), None, name).hash(hasher);
+            }
             let is_strange = |id: &String| {
                 let owner = id.split('.').next().unwrap_or_default();
                 snapshot.module(owner).is_none()
@@ -486,7 +493,7 @@ impl Core {
     /// Why `default_name` in a context gives no value: no model has such a field.
     pub(crate) fn default_error(&self, module: &str, name: &str) -> Option<String> {
         let known = self.all_fields();
-        if known.contains(name) || self.is_in_code(module, &format!("default_{name}")) {
+        if known.contains(name) || self.is_in_code(module, &[format!("default_{name}")]) {
             return None;
         }
         let hint = hint(name, known.iter().map(String::as_str));
@@ -495,8 +502,54 @@ impl Core {
         ))
     }
 
-    /// Whether the code of the module or of what it depends on has the word.
-    fn is_in_code(&self, module: &str, word: &str) -> bool {
+    fn searches(&self) -> Arc<Searches> {
+        if let Some(known) = &lock(&self.state).searches {
+            return Arc::clone(known);
+        }
+        let snapshot = self.snapshot();
+        let modules: Vec<_> = snapshot.modules().collect();
+        let read = in_parallel(&modules, |module| {
+            searches::read(module.name(), Path::new(module.path()))
+        });
+        let found = Arc::new(Searches::new(read.into_iter().flatten().collect()));
+        Arc::clone(lock(&self.state).searches.insert(found))
+    }
+
+    /// Why `search_default_name` in a context turns nothing on: no search view, or none of the
+    /// model that is shown, has such a filter or field.
+    pub(crate) fn search_error(
+        &self,
+        module: &str,
+        model: Option<&str>,
+        name: &str,
+    ) -> Option<String> {
+        let searches = self.searches();
+        let known = searches.names(model);
+        let key = format!("search_default_{name}");
+        if known.is_empty()
+            || known.contains(name)
+            || self.is_in_code(
+                module,
+                &[
+                    format!("('{key}'"),
+                    format!("(\"{key}\""),
+                    format!("'{key}' in "),
+                    format!("\"{key}\" in "),
+                ],
+            )
+        {
+            return None;
+        }
+        let hint = hint(name, known.iter().copied());
+        let owner = model.map(|model| format!(" of \"{model}\""));
+        let owner = owner.unwrap_or_default();
+        Some(format!(
+            "No search view{owner} has a filter or a field \"{name}\"{hint}"
+        ))
+    }
+
+    /// Whether the code of the module or of what it depends on has one of the words.
+    fn is_in_code(&self, module: &str, words: &[String]) -> bool {
         let Some(view) = self.view(module) else {
             return true;
         };
@@ -506,7 +559,7 @@ impl Core {
             let mut texts = files
                 .into_iter()
                 .filter_map(|file| fs::read_to_string(file).ok());
-            texts.any(|text| text.contains(word))
+            texts.any(|text| words.iter().any(|word| text.contains(word)))
         });
         found.contains(&true)
     }

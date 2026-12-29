@@ -15,6 +15,7 @@ mod layout;
 mod made;
 mod names;
 mod orm;
+mod searches;
 mod source;
 mod sql;
 mod stamp;

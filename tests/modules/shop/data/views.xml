@@ -107,6 +107,33 @@
             </search>
         </field>
     </record>
+    <record id="item_search_part" model="ir.ui.view">
+        <field name="inherit_id" ref="item_search"/>
+        <field name="arch" type="xml">
+            <filter name="day" position="after">
+                <filter name="added"/>
+            </filter>
+        </field>
+    </record>
+    <record id="choices_search" model="ir.ui.view">
+        <field name="model">shop.choices</field>
+        <field name="arch" type="xml">
+            <search>
+                <field name="mood"/>
+            </search>
+        </field>
+    </record>
+    <record id="open_sold" model="ir.actions.act_window">
+        <field name="name">Sold</field>
+        <field name="res_model">shop.item</field>
+        <field name="context">{'search_default_sold': 1, 'search_default_added': 1}</field>
+    </record>
+    <record id="open_wrong" model="ir.actions.act_window">
+        <field name="name">Wrong</field>
+        <field name="res_model">shop.item</field>
+        <!-- ! No search view of "shop.item" has a filter or a field "mood"  [odoo-field] -->
+        <field name="context">{'search_default_mood': 'new'}</field>
+    </record>
     <template id="card">
         <!-- ! Unknown XML id "shop.managers"  [odoo-xmlid] -->
         <div groups="base.group_user,shop.managers"/>

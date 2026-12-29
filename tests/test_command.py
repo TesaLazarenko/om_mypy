@@ -105,6 +105,15 @@ def lend_record(project: Project) -> None:
     project.edit("shop_far/far.xml", 'id="far"', 'id="shop.frist"')
 
 
+def add_far_filter(project: Project) -> None:
+    """A module outside of the dependencies adds the filter that `shop` turns on."""
+    view = """<record id="far_search" model="ir.ui.view">
+        <field name="arch" type="xml"><search><filter name="slod"/></search></field>
+    </record>
+</odoo>"""
+    project.edit("shop_far/far.xml", "</odoo>", view)
+
+
 def change_far_field(project: Project) -> None:
     project.edit("shop_far/models/far.py", "far_note", "far_text")
 
@@ -139,6 +148,7 @@ CHANGES = [
     change_record,
     change_list_of_files,
     lend_record,
+    add_far_filter,
     change_far_field,
     add_absent_module,
     remove_module,
@@ -279,6 +289,7 @@ def test_a_daemon_gives_what_a_clean_run_gives(project: Project) -> None:
             change_mixin,
             rename_outside,
             change_record,
+            add_far_filter,
         ):
             change(project)
             wanted = clean()
