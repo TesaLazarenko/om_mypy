@@ -29,6 +29,15 @@ uv pip install -r https://github.com/TesaLazarenko/om_mypy/releases/latest/downl
 Обидві команди самі беруть готовий пакет для вашої системи (x86-64 чи ARM) разом із mypy, і вони ж оновлюють плагін.
 Певну версію дає адреса з її тегом: `…/releases/download/v0.1.0/install.txt`.
 
+Якщо ваш проєкт ведеться через `uv` і має в `pyproject.toml` розділ `[project]`, додайте плагін до його залежностей:
+
+```bash
+uv add --dev "$(curl -fsSL https://github.com/TesaLazarenko/om_mypy/releases/latest/download/install.txt | grep "$(uname -m)")"
+```
+
+Команда бере останній випуск і закріплює його в проєкті, а для оновлення виконайте її ще раз. Записується пакет лише для
+такого процесора, як у вас: на іншому `uv` плагін пропустить.
+
 **2. Скажіть, де лежить Odoo.** Створіть `pyproject.toml` у теці зі своїми модулями:
 
 ```text

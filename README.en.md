@@ -30,6 +30,15 @@ uv pip install -r https://github.com/TesaLazarenko/om_mypy/releases/latest/downl
 Both take the ready package for your system (x86-64 or ARM) together with mypy, and the same commands update the plugin.
 The address with a tag gives one version: `…/releases/download/v0.1.0/install.txt`.
 
+If `uv` manages your project and its `pyproject.toml` has the section `[project]`, add the plugin to the dependencies:
+
+```bash
+uv add --dev "$(curl -fsSL https://github.com/TesaLazarenko/om_mypy/releases/latest/download/install.txt | grep "$(uname -m)")"
+```
+
+The command takes the latest release and pins it in the project; run it again to update. Only the package for a processor
+like yours is written down: on another one `uv` skips the plugin.
+
 **2. Say where Odoo is.** Make a `pyproject.toml` in the directory with your modules:
 
 ```text
