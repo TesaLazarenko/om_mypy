@@ -10,7 +10,10 @@ use ruff_python_ast::{CmpOp, Expr, ExprCall, ExprCompare, ExprDict, ExprName, St
 use ruff_python_parser::parse_module;
 use ruff_text_size::TextSize;
 
-/// An attribute in a file: the line, the column in bytes and the name.
+use crate::lines::Lines;
+use crate::opened::{Opened, opened};
+
+/// An attribute in a file: the line, the column and the name.
 pub(crate) type Spot = (usize, usize, String);
 
 /// Facts about a file.
@@ -46,12 +49,15 @@ pub(crate) struct Source {
     /// Where contexts turn on filters, and the names of these: `{"search_default_mine": 1}`,
     /// `context["search_default_mine"] = 1`, `with_context(search_default_mine=1)`.
     pub(crate) searched: Vec<Spot>,
+    /// The assignments in methods that mypy has to read in another way, by the names of the
+    /// classes and the lines where these end.
+    pub(crate) opened: HashMap<(String, usize), Vec<Opened>>,
 }
 
 impl Source {
     pub(crate) fn new(text: &str) -> Self {
         let mut reader = Reader {
-            ends: text.match_indices('\n').map(|(at, _)| at).collect(),
+            lines: Lines::new(text),
             found: Self::default(),
         };
         if let Ok(module) = parse_module(text) {
@@ -61,9 +67,8 @@ impl Source {
     }
 }
 
-struct Reader {
-    /// The ends of lines.
-    ends: Vec<usize>,
+struct Reader<'t> {
+    lines: Lines<'t>,
     found: Source,
 }
 
@@ -141,7 +146,7 @@ fn holds_values(expression: &Expr) -> bool {
     last_name(expression).is_none_or(|name| has_part(name, &PARTS))
 }
 
-impl Reader {
+impl Reader<'_> {
     fn ask(&mut self, expression: &Expr) {
         self.found.asked.extend(texts(expression));
     }
@@ -223,13 +228,8 @@ impl Reader {
     }
 
     fn spot(&self, start: TextSize, name: &str) -> Spot {
-        let offset = start.to_usize();
-        let line = self.ends.partition_point(|end| *end < offset);
-        let start = line
-            .checked_sub(1)
-            .and_then(|before| self.ends.get(before))
-            .map_or(0, |end| end + 1);
-        (line + 1, offset - start, name.to_owned())
+        let (line, column) = self.lines.place(start);
+        (line, column, name.to_owned())
     }
 
     fn pop(&mut self, call: &ExprCall) {
@@ -311,7 +311,7 @@ impl Reader {
     }
 }
 
-impl<'a> Visitor<'a> for Reader {
+impl<'a> Visitor<'a> for Reader<'_> {
     fn visit_stmt(&mut self, statement: &'a Stmt) {
         if let Stmt::FunctionDef(function) = statement {
             let mut uses = Uses::default();
@@ -321,6 +321,14 @@ impl<'a> Visitor<'a> for Reader {
                     let spot = self.spot(name.range.start(), name.id.as_str());
                     self.found.closed.push(spot);
                 }
+            }
+        }
+        if let Stmt::ClassDef(class) = statement {
+            let methods = class.body.iter().filter_map(Stmt::as_function_def_stmt);
+            let found: Vec<_> = methods.flat_map(|one| opened(one, &self.lines)).collect();
+            if !found.is_empty() {
+                let key = (class.name.to_string(), self.lines.line(class.range.end()));
+                self.found.opened.insert(key, found);
             }
         }
         if let Stmt::Assign(assign) = statement

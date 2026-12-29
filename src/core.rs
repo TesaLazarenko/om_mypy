@@ -33,6 +33,7 @@ use crate::domain::{Place, wrong_key};
 use crate::field::{self, FieldType};
 use crate::hooks::{self, Hook};
 use crate::layout::{Laid, Stubs, lay_out, unavailable};
+use crate::lines::Span;
 use crate::made::Makers;
 use crate::names::{Walk, hint, no_field, walk};
 use crate::orm;
@@ -43,6 +44,9 @@ use crate::xml::{self, DataFinding};
 
 /// A message with its error code.
 type Complaint = (&'static str, String);
+
+/// An assignment that mypy has to read in another way, as Python gets it.
+type OpenedParts = (Span, bool, Vec<(Span, &'static str)>);
 
 /// Records that modules declare under the names of others: for each id the modules and the models.
 type Lent = HashMap<String, Vec<(String, String)>>;
@@ -1578,6 +1582,17 @@ impl Core {
     /// The variables of a file with a dict that only its function changes.
     fn closed(&self, path: &str) -> Vec<Spot> {
         self.source(path).closed.clone()
+    }
+
+    /// The assignments in the methods of a class that mypy has to read in another way: the place,
+    /// whether the variable may hold anything, and the parts that stand for other types.
+    fn opened(&self, path: &str, class: &str, end: usize) -> Vec<OpenedParts> {
+        let source = self.source(path);
+        let found = source.opened.get(&(class.to_owned(), end));
+        let found = found.into_iter().flatten().cloned();
+        found
+            .map(|one| (one.statement, one.is_open, one.parts))
+            .collect()
     }
 
     /// Whether a file sets the attribute to a text that Odoo reads as a number: `"5"`.

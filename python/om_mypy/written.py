@@ -5,10 +5,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
-from dataclasses import dataclass
-from functools import partial
-from operator import is_ as is_same
+from collections.abc import Iterator
 
 from mypy.nodes import (
     AssignmentStmt,
@@ -23,143 +20,25 @@ from mypy.nodes import (
     ExpressionStmt,
     ForStmt,
     FuncDef,
-    IfStmt,
     IndexExpr,
     ListExpr,
-    MatchStmt,
     MemberExpr,
     MypyFile,
     NameExpr,
     Node,
     OperatorAssignmentStmt,
     OpExpr,
-    StarExpr,
-    Statement,
     StrExpr,
-    TryStmt,
     TupleExpr,
     Var,
-    WhileStmt,
     WithStmt,
 )
 from mypy.traverser import NameAndMemberCollector
 
+from om_mypy.nodes import statements
+
 # Methods that take something out of a list or a dict.
 REMOVING = frozenset({"clear", "pop", "popitem", "remove"})
-
-
-@dataclass(frozen=True)
-class Assigned:
-    """A variable that a function sets. The value is absent when only running code knows it."""
-
-    target: NameExpr
-    value: Expression | None = None
-    is_declared: bool = False
-    put: Callable[[Expression], None] = lambda _: None
-
-
-def assigned(block: Block) -> Iterator[Assigned]:
-    """The variables that a function sets, in the order of the code."""
-    for statement in statements(block):
-        if isinstance(statement, AssignmentStmt):
-            for target in statement.lvalues:
-                yield from _assigned_by(statement, target)
-        elif isinstance(statement, ForStmt):
-            yield from map(Assigned, _names_in(statement.index))
-        elif isinstance(statement, WithStmt):
-            for one in statement.target:
-                yield from map(Assigned, _names_in(one))
-
-
-def _assigned_by(statement: AssignmentStmt, target: Expression) -> Iterator[Assigned]:
-    value = statement.rvalue
-    if isinstance(target, NameExpr):
-        is_declared = statement.unanalyzed_type is not None
-        yield Assigned(target, value, is_declared, partial(setattr, statement, "rvalue"))
-    elif (
-        isinstance(target, (TupleExpr, ListExpr))
-        and isinstance(value, (TupleExpr, ListExpr))
-        and len(target.items) == len(value.items)
-        and not any(isinstance(one, StarExpr) for one in [*target.items, *value.items])
-    ):
-        for index, (name, one) in enumerate(zip(target.items, value.items, strict=True)):
-            if isinstance(name, NameExpr):
-                yield Assigned(name, one, put=partial(value.items.__setitem__, index))
-            else:
-                yield from map(Assigned, _names_in(name))
-    else:
-        yield from map(Assigned, _names_in(target))
-
-
-def _names_in(target: Expression | None) -> Iterator[NameExpr]:
-    if isinstance(target, NameExpr):
-        yield target
-    elif isinstance(target, (TupleExpr, ListExpr)):
-        for item in target.items:
-            yield from _names_in(item)
-
-
-def parts(node: object) -> Iterator[Node]:
-    """A statement or an expression with everything in it except classes. mypy does not let plugins
-    extend its own visitors."""
-    if isinstance(node, (list, tuple)):
-        for one in node:
-            yield from parts(one)
-    elif isinstance(node, (Statement, Expression)) and not isinstance(node, ClassDef):
-        yield node
-        for name in _parts_of(node):
-            yield from parts(getattr(node, name))
-
-
-def replace(node: Node, change: Callable[[Node], Node]) -> None:
-    """Puts what `change` gives in the place of every part of the node."""
-
-    def changed(value: object) -> object:
-        if isinstance(value, (list, tuple)):
-            items = [changed(one) for one in value]
-            return value if all(map(is_same, items, value)) else type(value)(items)
-        return change(value) if isinstance(value, Expression) else value
-
-    for one in parts(node):
-        for name in _parts_of(one):
-            value = getattr(one, name)
-            new = changed(value)
-            if new is not value:
-                setattr(one, name, new)
-
-
-def _parts_of(node: Node) -> tuple[str, ...]:
-    if isinstance(node, NameExpr):
-        return ()  # Its `node` is what the name stands for.
-    if isinstance(node, MemberExpr):
-        return ("expr",)
-    if isinstance(node, AssignmentStmt):
-        return ("lvalues", "rvalue")  # mypy itself lists `rvalues`, which there is not.
-    return getattr(node, "__match_args__", ())
-
-
-def statements(block: Block | None) -> Iterator[Statement]:
-    """The statements in a block, in their order, without those of functions and classes."""
-    for statement in block.body if block else []:
-        yield statement
-        parts: list[Block | None] = []
-        if isinstance(statement, IfStmt):
-            parts = [*statement.body, statement.else_body]
-        elif isinstance(statement, (ForStmt, WhileStmt)):
-            parts = [statement.body, statement.else_body]
-        elif isinstance(statement, WithStmt):
-            parts = [statement.body]
-        elif isinstance(statement, MatchStmt):
-            parts = [*statement.bodies]
-        elif isinstance(statement, TryStmt):
-            parts = [
-                statement.body,
-                *statement.handlers,
-                statement.else_body,
-                statement.finally_body,
-            ]
-        for part in parts:
-            yield from statements(part)
 
 
 class Written:
