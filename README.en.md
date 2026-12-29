@@ -176,7 +176,8 @@ An empty field reads as `False` in Odoo, so an optional text field has the type 
   ones: these are typos. A question about a model of the module (`"sale.order" in self.env`) or about its record
   (`env.ref("sale.…", raise_if_not_found=False)`) means the same.
 
-All limits and how everything works: [docs/how-it-works.en.md](docs/how-it-works.en.md).
+All limits and how everything works: [docs/how-it-works.en.md](docs/how-it-works.en.md). The share of false messages, the
+maturity of the project and a comparison with `odoo_typing`: [docs/quality.en.md](docs/quality.en.md).
 
 ## Development
 
