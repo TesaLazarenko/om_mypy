@@ -150,6 +150,8 @@
                 <filter name="priced" domain="[('price', '>', 1)]"/>
                 <!-- ! Odoo model "shop.item" has no field "prise"; did you mean "price"?  [odoo-domain] -->
                 <filter name="wrong" domain="[('prise', '>', 1)]"/>
+                <!-- ! Field "price" of Odoo model "shop.item" is float, and "much" is not a number  [odoo-domain] -->
+                <filter name="much" domain="[('price', '>', 'much')]"/>
             </field>
         </field>
     </record>

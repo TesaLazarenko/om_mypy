@@ -83,6 +83,12 @@ class Core:
     def check_domain(
         self, module: str, model: str, method: str, terms: list[object]
     ) -> list[str]: ...
+    def compared_error(
+        self,
+        place: tuple[str, str, str],
+        term: tuple[str, str],
+        kinds: list[tuple[str, list[str]]],
+    ) -> str | None: ...
     @staticmethod
     def result_of(method: str) -> str | None: ...
     @staticmethod

@@ -89,6 +89,7 @@ ID_METHODS = {
     "user_has_groups": "res.groups",
 }
 ID_OPERATORS = ("=", "!=", "in", "not in", "child_of", "parent_of")
+LIST_OPERATORS = ("=", "!=", "in", "not in")
 X2MANY = ("one2many", "many2many")
 # Methods that group records, and their parameters with columns.
 GROUPS = frozenset(
@@ -829,6 +830,7 @@ def _check_domain(place: Place, model: str, method: str, expression: Expression)
         parts = item.args if isinstance(item, CallExpr) else getattr(item, "items", [])
         if isinstance(path, StrExpr) and len(parts) == 3:
             _check_compared(place, model, path.value, parts[1], parts[2])
+            _check_kinds(place, (place.module, model, method), (path.value, parts[1]), parts[2])
 
 
 def _check_compared(
@@ -844,6 +846,26 @@ def _check_compared(
         wanted = field.comodel if field else None
     if wanted:
         _check_ids(place, wanted, value, "odoo-domain")
+
+
+def _check_kinds(
+    place: Place, where: tuple[str, str, str], term: tuple[str, Expression], value: Expression
+) -> None:
+    """Checks the type of the value in `("size", "=", value)`; the core reads literals itself."""
+    path, operator = term
+    if not isinstance(operator, StrExpr):
+        return
+    if isinstance(value, (ListExpr, TupleExpr)) and operator.value in LIST_OPERATORS:
+        for item in value.items:
+            if not isinstance(item, (ListExpr, StarExpr, TupleExpr)):
+                _check_kinds(place, where, (path, StrExpr("=")), item)
+        return
+    kind = place.kind(value) if _plain(value) is ... else None
+    if kind is None or place.written.is_reassigned(value):
+        return
+    error = place.types.core.compared_error(where, (path, operator.value), place.types.names(kind))
+    if error:
+        place.fail("odoo-domain", error, value)
 
 
 def _terms(

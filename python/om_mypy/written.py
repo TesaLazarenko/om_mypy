@@ -167,6 +167,11 @@ class Written:
             if isinstance(name, StrExpr) and name.value == key
         ]
 
+    def is_reassigned(self, expression: Expression) -> bool:
+        """Whether a variable gets several values: mypy knows the type of the first one only."""
+        node = _local(expression)
+        return node is not None and len(self._assigned.get(node, [])) > 1
+
     def _is_plain(self, node: Node) -> bool:
         return len(self._assigned.get(node, [])) == 1 and node not in self._unclear
 
@@ -211,8 +216,10 @@ class Written:
         """Reads `values.update({…})`, `values.setdefault("name", …)` and `domain.append(…)`."""
         call = statement.expr
         callee = call.callee if isinstance(call, CallExpr) else None
-        node = _local(callee.expr) if isinstance(callee, MemberExpr) else None
-        if not isinstance(call, CallExpr) or not isinstance(callee, MemberExpr) or node is None:
+        if not isinstance(call, CallExpr) or not isinstance(callee, MemberExpr):
+            return
+        node = _local(callee.expr)
+        if node is None:
             return
         items = self._items.setdefault(node, [])
         if callee.name == "setdefault" and len(call.args) == 2:

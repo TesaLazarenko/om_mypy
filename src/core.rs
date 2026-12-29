@@ -25,6 +25,7 @@ use pyo3::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::check::{Check, Finding, model_name};
+use crate::compared::Kinds;
 use crate::data;
 use crate::domain::{Place, wrong_key};
 use crate::field::{self, FieldType};
@@ -1611,6 +1612,25 @@ impl Core {
             }
             _ => Vec::new(),
         }
+    }
+
+    /// What is wrong with the types of the value that a term of a domain compares a field with.
+    #[expect(clippy::needless_pass_by_value, reason = "Python gives the names away")]
+    fn compared_error(
+        &self,
+        place: (String, String, String),
+        term: (String, String),
+        kinds: Kinds,
+    ) -> Option<String> {
+        let (module, model, method) = place;
+        let view = self.view(&module)?;
+        let place = Place {
+            core: self,
+            view: &view,
+            is_search: method != "filtered_domain",
+        };
+        let model = view.model(&model).found()?;
+        place.check_kinds(model, (&term.0, &term.1), &kinds)
     }
 
     /// What a method of the ORM gives when Odoo does not annotate it.

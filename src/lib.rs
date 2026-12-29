@@ -7,6 +7,7 @@
 //! package `om_mypy` hands the answer over to mypy.
 
 mod check;
+mod compared;
 mod core;
 mod data;
 mod domain;

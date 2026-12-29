@@ -5,6 +5,7 @@
 
 use om_struct::{FieldRef, ModelRef, Value, Version, View};
 
+use crate::compared::{Compared, Kinds};
 use crate::core::Core;
 use crate::field::FieldType;
 use crate::names::{Walk, hint, walk};
@@ -53,6 +54,20 @@ impl Place<'_> {
             .collect()
     }
 
+    /// What is wrong with the type of the value in a term.
+    pub(crate) fn check_kinds(
+        &self,
+        model: ModelRef<'_>,
+        (path, operator): (&str, &str),
+        kinds: &Kinds,
+    ) -> Option<String> {
+        let Walk::Field(field) = walk(self.core, self.view, model, path) else {
+            return None;
+        };
+        let version = self.view.snapshot().version();
+        Compared::new(&field, operator, version, self.is_search)?.kind_error(kinds)
+    }
+
     fn check_term(&self, model: ModelRef<'_>, parts: &[Value]) -> Vec<String> {
         let view = self.view;
         let [path, operator, value] = parts else {
@@ -84,6 +99,8 @@ impl Place<'_> {
                 if self.is_search {
                     found.extend(self.not_searchable(model, path));
                 }
+                let compared = Compared::new(&field, operator, version, self.is_search);
+                found.extend(compared.and_then(|compared| compared.literal_error(value)));
             }
         }
         found

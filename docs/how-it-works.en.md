@@ -58,6 +58,12 @@ shows the line where the name is written.
 `(6, 0, user.ids)` and `("partner_id", "=", user.id)` are mistakes. This is not about models that take ids from tables of
 others (`_auto = False`, the actions `ir.actions.*`) and methods of abstract models.
 
+**Values in domains.** `src/compared.rs` checks values against the type of the field: a text that is not a number for a
+field with numbers, a number or an impossible date for `date` and `datetime`, a record in place of an id. Before Odoo 19
+`in` takes only a list or a tuple, so `("id", "in", record.id)` is a mistake too. The plugin says nothing when the
+`search` method of the field gets the value, when at least one of the possible types suits, and when a variable gets
+several values: mypy knows the type of the first one only.
+
 **Functions in fields.** In `default=lambda self: …`, `domain=lambda self: …` and `selection=lambda self: …` `self` is a
 record of the model that declares the field, so the body of the function is checked like a method.
 

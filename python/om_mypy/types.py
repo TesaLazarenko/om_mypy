@@ -52,6 +52,16 @@ _CLASSES = {
     "model": tuple(sorted(BASES)),
 }
 
+_NAMES = {
+    name: short
+    for short in ("str", "int", "float", "bool", "bytes", "date", "datetime", "dict", "list")
+    for name in _CLASSES[short]
+} | {
+    "builtins.set": "set",
+    "builtins.frozenset": "frozenset",
+    "_collections_abc.dict_keys": "dict_keys",
+}
+
 
 def any_type() -> AnyType:
     """What nobody but running code knows."""
@@ -138,6 +148,33 @@ class Types:
         if isinstance(proper, Instance):
             return self.model_of(proper.type.fullname)
         return None
+
+    def names(self, kind: Type) -> list[tuple[str, list[str]]]:
+        """The names by which the core knows the parts of a type, each with those of its items."""
+        found = []
+        for part in flatten(kind):
+            items: list[Type] = []
+            if isinstance(part, TupleType):
+                items = part.items
+            elif isinstance(part, Instance):
+                items = list(part.args[:1])
+            parts = [one for item in items for one in flatten(item)]
+            found.append((self._name(part), [self._name(one) for one in parts]))
+        return found
+
+    def _name(self, kind: ProperType) -> str:
+        if isinstance(kind, NoneType):
+            return "none"
+        if isinstance(kind, LiteralType):
+            kind = kind.fallback
+        if isinstance(kind, TupleType):
+            return "tuple"
+        if not isinstance(kind, Instance):
+            return "any"
+        name = kind.type.fullname
+        if name in BASES or self.model_of(name) is not None:
+            return "model"
+        return _NAMES.get(name, "any")
 
     def records(self, file: str, model: str) -> Instance | None:
         """Records of a model as the file sees them; none when mypy lacks some of its classes."""

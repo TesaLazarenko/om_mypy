@@ -8,6 +8,7 @@ from . import (
     calls,
     choices,
     closing,
+    compared,
     conversions,
     declarations,
     domains,
