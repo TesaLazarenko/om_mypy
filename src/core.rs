@@ -1515,6 +1515,11 @@ impl Core {
         Some((model, self.sees(module, &owner)))
     }
 
+    /// Whether the module is the other one or depends on it.
+    fn depends_on(&self, module: &str, other: &str) -> bool {
+        self.sees(module, other)
+    }
+
     /// Why a file cannot refer to a record, unless it asks for the module of the record.
     fn record_error(&self, module: &str, id: &str, wanted: &str, path: &str) -> Option<Complaint> {
         let owner = id.split('.').next().unwrap_or_default();

@@ -26,7 +26,7 @@ class Referring(models.Model):
         # > Any
         reveal_type(self.env.ref(name))
         self.env.ref("base.model_res_partner")
-        self.env.ref("shop.nothing", raise_if_not_found=False)
+        self.env.ref("elsewhere.nothing", raise_if_not_found=False)
         self.env.ref(f"shop.{name}")
         self.env.ref("shop.made_here")
         self.env.ref("shop.made_in_static")
@@ -34,6 +34,10 @@ class Referring(models.Model):
         self.env.ref("made_module.thing")
 
     def _mistakes(self):
+        # ! Unknown XML id "shop.secnd"; did you mean "shop.second"?  [odoo-xmlid]
+        self.env.ref("shop.secnd", raise_if_not_found=False)
+        # ! Unknown XML id "base.main_partnr"; did you mean "base.main_partner"?  [odoo-xmlid]
+        self.env.ref("base.main_partnr", False)
         # ! Unknown XML id "shop.frist"; did you mean "shop.first"?  [odoo-xmlid]
         self.env.ref("shop.frist")
         # ! Unknown XML id "nowhere.zebra"  [odoo-xmlid]

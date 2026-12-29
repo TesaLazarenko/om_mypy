@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 
 from mypy.checker import TypeChecker
 from mypy.checkmember import analyze_member_access
@@ -209,14 +209,36 @@ def environment_item(types: Types, ctx: MethodContext) -> Type:
 def reference(types: Types, ctx: MethodContext) -> Type:
     """`env.ref("base.main_partner")`."""
     place = Place(types, ctx.api)
-    flags = _passed(ctx, "raise_if_not_found")
-    is_sure = all(isinstance(one, NameExpr) and one.name == "True" for one in flags)
-    id = _check_id(place, ctx, "", is_sure=is_sure)
+    is_sure = _is_sure(ctx.args, ctx.callee_arg_names)
+    first = _first(ctx.args)
+    id = first.value if isinstance(first, StrExpr) else None
     model, is_there = (id and types.core.record_model(place.module or "", id)) or ("", False)
     records = types.records(place.file, model) if model else None
     if records is None:
         return any_type()
     return records if is_sure or is_there else UnionType.make_union([records, types.named("none")])
+
+
+def checked_reference(types: Types, ctx: MethodSigContext) -> FunctionLike:
+    """Checks the XML id before mypy tries the overloads: it takes a message of one of them for a
+    sign that the overload does not fit."""
+    _check_id(
+        Place(types, ctx.api),
+        _first(ctx.args),
+        "",
+        is_sure=_is_sure(ctx.args, ctx.default_signature.arg_names),
+    )
+    return ctx.default_signature
+
+
+def _is_sure(args: list[list[Expression]], names: Sequence[str | None]) -> bool:
+    """Whether a call of `ref` raises when there is no record."""
+    flags = args[names.index("raise_if_not_found")] if "raise_if_not_found" in names else []
+    return all(isinstance(one, NameExpr) and one.name == "True" for one in flags)
+
+
+def _first(args: list[list[Expression]]) -> Expression | None:
+    return args[0][0] if args and args[0] else None
 
 
 def mixed(types: Types, ctx: MethodContext) -> Type:
@@ -267,24 +289,23 @@ def _without_object(typ: Type, depth: int) -> Type:
 
 def reference_id(types: Types, ctx: MethodContext) -> Type:
     """`self.ref("base.main_partner")` of tests gives the number of the record."""
-    _check_id(Place(types, ctx.api), ctx, "", is_sure=True)
+    _check_id(Place(types, ctx.api), _first(ctx.args), "", is_sure=True)
     return ctx.default_return_type
 
 
-def _check_id(place: Place, ctx: MethodContext, wanted: str, *, is_sure: bool) -> str | None:
-    """Checks the XML id that a call gets first; `wanted` begins the name of its model."""
-    first = ctx.args[0][0] if ctx.args and ctx.args[0] else None
-    if not isinstance(first, StrExpr):
-        return None
+def _check_id(place: Place, first: Expression | None, wanted: str, *, is_sure: bool) -> None:
+    """Checks the XML id that a call gets first; `wanted` begins the name of its model. A call that
+    is not sure of the record may name one of a module that is not among the dependencies."""
+    if not isinstance(first, StrExpr) or not place.module:
+        return
     text = first.value
-    if not place.module or not is_sure:
-        return text
+    if not is_sure and not place.types.core.depends_on(place.module, text.partition(".")[0]):
+        return
     for id in text.split(",") if wanted == "res.groups" else [text]:
         clean = id.strip().removeprefix("!")
         error = place.types.core.record_error(place.module, clean, wanted, place.api.path)
         if error:
             place.fail(error[0], error[1], first)
-    return text
 
 
 def converted(ctx: MethodContext) -> Type:
@@ -674,7 +695,7 @@ def _check_call(place: Place, model: str, name: str, ctx: MethodContext) -> None
             if isinstance(key, StrExpr) and place.types.core.field(place.module, model, key.value):
                 _check_value(place, model, key, value)
     if name in ID_METHODS:
-        _check_id(place, ctx, ID_METHODS[name], is_sure=True)
+        _check_id(place, _first(ctx.args), ID_METHODS[name], is_sure=True)
     if name in ("__getitem__", "__setitem__"):
         _check_item(place, model, ctx)
     if name in GROUPS:

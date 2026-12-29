@@ -13,6 +13,7 @@ class Item(models.Model):
             self.partner_id.far_note
             self.env.ref("shop_far.far")
             self.env["shop.far"].search([])
+        # ! Unknown XML id "shop.gone"  [odoo-xmlid]
         if self.env.ref("shop.gone", False):
             # ! Unknown XML id "shop.frist"; did you mean "shop.first"?  [odoo-xmlid]
             self.env.ref("shop.frist")

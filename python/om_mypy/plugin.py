@@ -182,6 +182,8 @@ class OdooPlugin(Plugin):
         owner, _, name = fullname.rpartition(".")
         if name in ("__getitem__", "__contains__", "get") and _is_environment(owner):
             return partial(methods.environment_signature, self.types)
+        if (name == "ref" and owner in ENVIRONMENTS) or name == "browse_ref":
+            return partial(methods.checked_reference, self.types)
         if name in methods.SIGNATURES and self._is_model(owner):
             return partial(methods.signature, self.types, name)
         return None
