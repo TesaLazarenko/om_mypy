@@ -13,7 +13,9 @@ from mypy.checkmember import analyze_member_access
 from mypy.errorcodes import ATTR_DEFINED, ErrorCode
 from mypy.messages import format_type
 from mypy.nodes import (
+    ARG_NAMED_OPT,
     ARG_POS,
+    ARG_STAR2,
     CallExpr,
     ConditionalExpr,
     Context,
@@ -59,6 +61,7 @@ from mypy.types import (
     UnionType,
     get_proper_type,
 )
+from mypy.typevars import fill_typevars
 
 from om_mypy._native import FieldType
 from om_mypy.classes import CODES, own_classes
@@ -189,6 +192,40 @@ def route(ctx: FunctionSigContext) -> FunctionLike:
         return default
     kinds = [*default.arg_types[:-1], any_type()]
     return default.copy_modified(arg_types=kinds, unpack_kwargs=False)
+
+
+def field_call(types: Types, ctx: FunctionSigContext) -> FunctionLike:
+    """`fields.Char(default=lambda self: …)`: `self` is a record of the model that has the field."""
+    default = ctx.default_signature
+    place = Place(types, ctx.api)
+    owner = place.api.scope.active_class()
+    call = ctx.context
+    if owner is None or types.model_of(owner.fullname) is None or not isinstance(call, CallExpr):
+        return default
+    names, kinds = list(default.arg_names), list(default.arg_types)
+    signs = list(default.arg_kinds)
+    for at, (value, name) in enumerate(zip(call.args, call.arg_names, strict=True)):
+        if not isinstance(value, LambdaExpr) or value.arg_kinds != [ARG_POS]:
+            continue
+        taken = default.copy_modified(
+            arg_types=[fill_typevars(owner)],
+            arg_kinds=[ARG_POS],
+            arg_names=[None],
+            ret_type=any_type(),
+            type_guard=None,
+            type_is=None,
+            is_ellipsis_args=False,
+            implicit=False,
+            variables=[],
+            fallback=place.api.named_type("builtins.function"),
+        )
+        if name in names or (name is None and at < len(names)):
+            kinds[names.index(name) if name else at] = taken
+        elif name and signs and signs[-1] == ARG_STAR2:
+            names.insert(-1, name)
+            kinds.insert(-1, taken)
+            signs.insert(-1, ARG_NAMED_OPT)
+    return default.copy_modified(arg_names=names, arg_types=kinds, arg_kinds=signs)
 
 
 def class_of(ctx: FunctionContext) -> Type:

@@ -18,6 +18,7 @@ from . import (
     groups,
     ids,
     installed,
+    lambdas,
     making,
     more,
     names,

@@ -200,6 +200,8 @@ class OdooPlugin(Plugin):
     def get_function_signature_hook(
         self, fullname: str
     ) -> Callable[[FunctionSigContext], FunctionLike] | None:
+        if fullname.startswith(FIELDS):
+            return partial(methods.field_call, self.types)
         return methods.route if fullname in ROUTES else None
 
     def get_method_hook(self, fullname: str) -> Callable[[MethodContext], Type] | None:

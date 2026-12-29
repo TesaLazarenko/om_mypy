@@ -58,6 +58,9 @@ shows the line where the name is written.
 `(6, 0, user.ids)` and `("partner_id", "=", user.id)` are mistakes. This is not about models that take ids from tables of
 others (`_auto = False`, the actions `ir.actions.*`) and methods of abstract models.
 
+**Functions in fields.** In `default=lambda self: …`, `domain=lambda self: …` and `selection=lambda self: …` `self` is a
+record of the model that declares the field, so the body of the function is checked like a method.
+
 **XML ids.** `src/data.rs` reads the files in `data` and `demo` of the manifest of a module when somebody refers to its
 records. So `env.ref("base.main_company")` gives records of `res.company`. With `raise_if_not_found=False` the type has
 `None` only if the module of the record is not among the dependencies. An unknown id with this parameter is a mistake
