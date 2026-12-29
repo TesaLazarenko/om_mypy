@@ -1,2 +1,3 @@
-id,name
-second,Second
+id,name,partner_id:id
+second,Second,base.main_partner
+fourth,Fourth,base.main_partnre

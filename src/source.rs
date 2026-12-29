@@ -67,7 +67,7 @@ const QUESTIONS: [&str; 5] = [
 ];
 
 /// Calls whose first argument is an XML id or a list of groups.
-const REFERENCES: [&str; 6] = [
+pub(crate) const REFERENCES: [&str; 6] = [
     "ref",
     "browse_ref",
     "has_group",

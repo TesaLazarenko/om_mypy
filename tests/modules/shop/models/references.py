@@ -53,6 +53,11 @@ class Referring(models.Model):
         # ! Unknown XML id "shop.frist"; did you mean "shop.first"?  [odoo-xmlid]
         return str(self.env.ref("shop.frist"))
 
+    def _in_code_that_makes_records(self, name: str):
+        self.env["ir.model.data"].search([("name", "=", f"shop.{name}_{name}")])
+        # ! Unknown XML id "shop.managres"  [odoo-xmlid]
+        return self.env.user.has_group("shop.managres")
+
     def _mixed(self):
         mixed = {"item": self.env.ref("shop.first"), "count": 1, "names": {"a": self, "b": 1}}
         # > shop.item

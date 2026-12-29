@@ -36,6 +36,9 @@ def expected(root: Path, version: str) -> Answers:
         ("shop/data/shop.tag.csv", 1): [
             '! Odoo model "shop.tag" has no field "colour"  [odoo-field]'
         ],
+        ("shop/data/shop.item.csv", 3): [
+            '! Unknown XML id "base.main_partnre"; did you mean "base.main_partner"?  [odoo-xmlid]'
+        ],
         ("shop/data/gone.xml", 1): [
             "! The manifest lists this file, but there is none  [odoo-data]"
         ],

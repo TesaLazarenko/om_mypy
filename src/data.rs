@@ -177,7 +177,7 @@ fn read_sql(text: &str, found: &mut Records) {
 }
 
 /// The column `id` of a file with a header.
-fn csv_ids(text: &str) -> Vec<String> {
+pub(crate) fn csv_ids(text: &str) -> Vec<String> {
     let mut rows = rows(text).into_iter();
     let (_, header) = rows.next().unwrap_or_default();
     let Some(at) = header.iter().position(|name| name.trim() == "id") else {

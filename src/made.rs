@@ -12,6 +12,8 @@ use ruff_python_ast::{Expr, InterpolatedStringElement, Operator};
 use ruff_python_parser::parse_module;
 
 use crate::core::{in_parallel, sources_of};
+use crate::data::csv_ids;
+use crate::source::REFERENCES;
 
 /// What a file has when it creates records with XML ids.
 const MAKERS: [&str; 5] = [
@@ -33,6 +35,8 @@ pub(crate) struct Makers {
 struct File {
     text: String,
     is_xml: bool,
+    /// The records of a table: its other cells only refer to some.
+    rows: Option<HashSet<String>>,
     /// Every name in it may be one of a record.
     is_maker: bool,
     patterns: HashSet<Pattern>,
@@ -63,9 +67,11 @@ impl File {
     fn read(path: &Path) -> Self {
         let text = fs::read_to_string(path).unwrap_or_default();
         let is_code = path.extension().is_some_and(|end| end == "py");
+        let is_table = path.extension().is_some_and(|end| end == "csv");
         let has_maker = MAKERS.iter().any(|maker| text.contains(maker));
         Self {
             is_xml: path.extension().is_some_and(|end| end == "xml"),
+            rows: is_table.then(|| csv_ids(&text).into_iter().collect()),
             is_maker: has_maker || !is_code,
             patterns: if is_code && has_maker {
                 patterns(&text)
@@ -80,6 +86,9 @@ impl File {
         if self.is_xml {
             return declares(&self.text, name);
         }
+        if let Some(rows) = &self.rows {
+            return rows.contains(name) || rows.contains(id);
+        }
         let mut patterns = self.patterns.iter();
         is_named(&self.text, name, self.is_maker || is_strange)
             || patterns.any(|one| fits(one, id) || fits(one, name))
@@ -93,18 +102,25 @@ fn is_named(text: &str, name: &str, makes: bool) -> bool {
     text.match_indices(name).any(|(at, _)| {
         let (before, rest) = text.split_at(at);
         let rest = rest.get(name.len()..).unwrap_or_default();
-        let id = before.trim_end_matches(|one| is_part(one) || one == '.');
-        let is_used = || {
-            let start = id.trim_end_matches(['"', '\'']);
-            start.ends_with("ref(")
-        };
         let line = before.rsplit('\n').next().unwrap_or_default();
         !line.trim_start().starts_with('#')
             && !rest.starts_with(is_part)
             && (before.is_empty()
                 || before.ends_with(['"', '\'', '\n'])
-                || (before.ends_with('.') && makes && !is_used()))
+                || (before.ends_with('.') && makes && !is_used(before)))
     })
+}
+
+/// Whether the text that begins last is what a call such as `env.ref("…")` or `groups="…"` gets.
+fn is_used(before: &str) -> bool {
+    let is_quote = |one: char| one == '"' || one == '\'';
+    let call = before.trim_end_matches(|one| !is_quote(one));
+    let call = call.trim_end_matches(is_quote).trim_end();
+    if let Some(name) = call.strip_suffix('=') {
+        return name.trim_end().ends_with("groups");
+    }
+    let name = call.strip_suffix('(').unwrap_or_default();
+    REFERENCES.iter().any(|one| name.ends_with(one))
 }
 
 /// Whether an XML file has a record with the name.
@@ -132,9 +148,15 @@ fn creates_module(text: &str, module: &str) -> bool {
 }
 
 fn fits(pattern: &Pattern, text: &str) -> bool {
-    let known = pattern.iter().flatten().map(String::len).sum::<usize>();
-    if known < 4 {
-        return false; // `f"{module}.{name}"` suits everything.
+    // `f"{module}.{name}"` and `f"account.{company}_{name}"` suit everything.
+    let known = pattern.iter().flatten().map(|piece| {
+        let name = piece
+            .split_once('.')
+            .map_or(piece.as_str(), |(_, name)| name);
+        name.len()
+    });
+    if known.sum::<usize>() < 4 {
+        return false;
     }
     let mut pieces = pattern.iter();
     let mut rest = text;
