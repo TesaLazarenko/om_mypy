@@ -193,6 +193,8 @@ class OdooPlugin(Plugin):
             return partial(methods.sql, self.types)
         if fullname == "builtins.type":
             return methods.class_of
+        if fullname == methods.DEFAULT_DICT or fullname.startswith("odoo.tools."):
+            return methods.container
         if "." not in fullname:  # `create of Item`, `"create" of "Item"`: a call of `super()`.
             return partial(methods.super_result, self.types, fullname.replace('"', "").split()[0])
         return None

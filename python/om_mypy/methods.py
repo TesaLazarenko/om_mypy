@@ -58,6 +58,7 @@ from mypy.types import (
     TupleType,
     Type,
     TypeType,
+    UninhabitedType,
     UnionType,
     get_proper_type,
 )
@@ -68,6 +69,7 @@ from om_mypy.classes import CODES, own_classes
 from om_mypy.types import BASES, Types, any_type, flatten
 
 DATE = "datetime.date"
+DEFAULT_DICT = "collections.defaultdict"
 VALUES = frozenset({"copy", "copy_data", "create", "new", "update", "write"})
 DOMAINS = frozenset(
     {
@@ -227,6 +229,35 @@ def field_call(types: Types, ctx: FunctionSigContext) -> FunctionLike:
             kinds.insert(-1, taken)
             signs.insert(-1, ARG_NAMED_OPT)
     return default.copy_modified(arg_names=names, arg_types=kinds, arg_kinds=signs)
+
+
+def container(ctx: FunctionContext) -> Type:
+    """An empty container of anything where mypy would ask for an annotation. What a `defaultdict`
+    makes is known: `defaultdict(lambda: self.env["res.partner"])` holds partners."""
+    made = get_proper_type(ctx.default_return_type)
+    if not isinstance(made, Instance):
+        return made
+    if made.type.fullname != DEFAULT_DICT:
+        return _of_anything(made)
+    factory = ctx.args[0][0] if ctx.args and ctx.args[0] else None
+    value = get_proper_type(made.args[1])
+    # mypy itself learns the keys of `defaultdict(list)` from what the function does next.
+    is_learned = isinstance(value, Instance) and len(value.args) < 2
+    if isinstance(factory, RefExpr) and is_learned:
+        return made
+    # The zero of `defaultdict(lambda: 0)` begins sums of any numbers.
+    return _of_anything(made, "builtins.int")
+
+
+def _of_anything(kind: Type, start: str = "") -> Type:
+    proper = get_proper_type(kind)
+    if isinstance(proper, UninhabitedType):
+        return any_type()
+    if isinstance(proper, Instance):
+        if proper.type.fullname == start:
+            return any_type()
+        return proper.copy_modified(args=[_of_anything(one, start) for one in proper.args])
+    return kind
 
 
 def class_of(ctx: FunctionContext) -> Type:

@@ -98,6 +98,10 @@ outside of classes mypy asks plugins nothing, so there an annotation helps. `par
 so after `if partner:` a mistake in the name of a field is found. The same goes for `… or False`, and a dict that starts
 with `False` in all its values (`dict.fromkeys(ids, False)`) may get anything. Variables with an annotation stay as written.
 
+**Empty containers.** mypy asks for an annotation of `defaultdict(lambda: self.env["res.partner"])` and `OrderedSet()`,
+because it does not know the keys. The plugin reads such keys as `Any` and keeps what is known: the values of that
+`defaultdict` are partners, and their fields are checked. `defaultdict(lambda: 0)` holds any numbers.
+
 **What is missing.** mypy asks about a name that the classes lack through `__getattr__`. The plugin reports a mistake only
 when `om_struct` is sure that there is no such name. The models that inherit an abstract model may have the name: then
 the plugin says nothing.
