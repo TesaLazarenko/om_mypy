@@ -1,13 +1,16 @@
 # Copyright 2026 Taras Shabaranskyi
 # SPDX-License-Identifier: Apache-2.0
 
-# Checks every push to main and every pull request on the sources of Odoo 17.0 … 20.0.
+# Checks every push to main and every pull request on the sources of Odoo 17.0 … 20.0, unless only
+# documents change.
 name: CI
 
 on:
   push:
     branches: [main]
+    paths-ignore: ["**.md"]
   pull_request:
+    paths-ignore: ["**.md"]
 
 permissions:
   contents: read

@@ -57,7 +57,7 @@ What is there:
 - the standard modules of four versions and 763 modules of OCA for 18.0 were checked in full without a crash;
 - the plugin finds all 43 mistakes planted into a trial module (36 in Python, 7 in XML); the author of `om_mypy` made
   them up;
-- the same tests pass on GitHub after every push, and every release tests the ready packages for Linux on x86-64 and ARM;
+- the same tests pass on GitHub after every change of code, and every release tests the ready packages for Linux on x86-64 and ARM;
 - the limits are described in [how-it-works.en.md](how-it-works.en.md), the speed in
   [performance.en.md](performance.en.md).
 
