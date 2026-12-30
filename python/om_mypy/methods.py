@@ -9,6 +9,7 @@ from collections.abc import Sequence
 
 from mypy.checker import TypeChecker
 from mypy.checkmember import analyze_member_access
+from mypy.erasetype import remove_instance_last_known_values
 from mypy.errorcodes import ATTR_DEFINED, ErrorCode
 from mypy.messages import format_type
 from mypy.nodes import (
@@ -290,8 +291,8 @@ def mixed(types: Types, ctx: MethodContext) -> Type:
     if known := _read_value(types, ctx):
         return known
     parts = flatten(ctx.default_return_type)
-    is_mixed = any(_is_object(one) or isinstance(one, AnyType) for one in parts)
-    if is_mixed and (kind := _kept(types, ctx)):
+    others = [one for one in parts if not _is_object(one) and not isinstance(one, AnyType)]
+    if len(others) < len(parts) and (kind := _kept(types, ctx, others)):
         return kind
     return _without_object(ctx.default_return_type, 2)
 
@@ -319,8 +320,9 @@ def _read_value(types: Types, ctx: MethodContext) -> Type | None:
     return None
 
 
-def _kept(types: Types, ctx: MethodContext) -> Type | None:
-    """The type of what `values["name"]` gives when the function itself has put it there."""
+def _kept(types: Types, ctx: MethodContext, others: list[ProperType]) -> Type | None:
+    """The type of what `values["name"]` gives when the function itself has put it there; one of
+    the others when the key may be missing."""
     context = ctx.context
     owner = context.base if isinstance(context, IndexExpr) else None
     if isinstance(context, CallExpr) and isinstance(context.callee, MemberExpr):
@@ -329,13 +331,21 @@ def _kept(types: Types, ctx: MethodContext) -> Type | None:
     if not isinstance(owner, NameExpr) or not isinstance(key, StrExpr):
         return None
     place = Place(types, ctx.api)
-    spans = types.core.kept(place.api.path, key.value, owner.line, owner.column)
+    is_sure, spans = types.core.kept(place.api.path, key.value, owner.line, owner.column)
     values = [place.find(span) for span in spans]
     kinds = [place.kind(value) if value else None for value in values]
     plain = [one for one in kinds if isinstance(one, Instance) and not one.args]
     if not plain or len(plain) != len(kinds) or len({one.type for one in plain}) != 1:
         return None
-    return None if _is_object(plain[0]) else plain[0].copy_modified(last_known_value=None)
+    if _is_object(plain[0]):
+        return None
+    kind = plain[0].copy_modified(last_known_value=None)
+    if is_sure:
+        return kind
+    # `get("name", "")` of a dict with `Any` gives `Any`, without the type of the default.
+    for default in ctx.arg_types[1] if len(ctx.arg_types) > 1 else []:
+        others = [*others, *flatten(remove_instance_last_known_values(default))]
+    return UnionType.make_union([kind, *(one for one in others if not is_same_type(one, kind))])
 
 
 def _is_object(kind: ProperType) -> bool:

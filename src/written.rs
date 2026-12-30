@@ -122,6 +122,30 @@ pub(crate) struct Block {
     pub(crate) end: End,
 }
 
+/// Where a variable surely has a new value: after an assignment, or after a statement whose every way
+/// has one.
+#[derive(Debug)]
+pub(crate) struct Settled {
+    /// The line where the statement begins.
+    pub(crate) since: usize,
+    pub(crate) at: At,
+    /// Whether one of the ways leaves the loop instead.
+    pub(crate) leaves_loop: bool,
+}
+
+/// What a dict ever holds under a key.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Kept {
+    /// Whether the key is surely there.
+    pub(crate) is_sure: bool,
+    pub(crate) values: Vec<Span>,
+}
+
+/// The keys and the values of a dict; `**base` has no key.
+type Items = [(Option<Id>, Id)];
+
+type Known = HashMap<(Id, Moment), Vec<Entry>>;
+
 /// A key of a dict with its value.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Entry {
@@ -141,6 +165,7 @@ pub(crate) struct Entry {
 )]
 pub(crate) struct Variable {
     pub(crate) assigned: Vec<(At, Id)>,
+    pub(crate) settled: Vec<Settled>,
     /// What `+=`, `append` and `extend` add.
     pub(crate) added: Vec<(At, Id)>,
     /// The keys and the values that the code puts into the dict.
@@ -163,8 +188,9 @@ pub(crate) struct Variable {
     pub(crate) over: Option<(At, Id)>,
     /// Whether the dict gets keys that only running code knows.
     pub(crate) is_refilled: bool,
-    /// The place from which on other code may change the dict.
-    pub(crate) closed_until: Option<Start>,
+    /// The places of the assignments of dicts, and the places from which on other code may change
+    /// them.
+    pub(crate) closed: Vec<(Start, Start)>,
     /// The name that an import gives to it, before `as`.
     pub(crate) imported: Option<String>,
 }
@@ -280,10 +306,20 @@ impl Written {
 
     /// Whether an assignment surely comes between two places.
     fn is_replaced(&self, variable: &Variable, from: At, to: At) -> bool {
-        variable.assigned.iter().any(|(at, _)| {
-            let is_sure =
-                self.is_around(at.block, to.block) || self.is_around(at.block, from.block);
-            from.line < at.line && at.line < to.line && is_sure
+        let is_reached = |one: &Settled| {
+            let mut inner = self
+                .around(from.block)
+                .take_while(|block| *block != one.at.block);
+            let is_left = |block: usize| {
+                self.blocks
+                    .get(block)
+                    .is_some_and(|one| one.end == End::Loop)
+            };
+            self.is_around(one.at.block, from.block) && !one.leaves_loop && !inner.any(is_left)
+        };
+        variable.settled.iter().any(|one| {
+            let is_between = from.line < one.since && one.at.line < to.line;
+            is_between && (self.is_around(one.at.block, to.block) || is_reached(one))
         })
     }
 
@@ -312,10 +348,33 @@ impl Written {
     /// Whether the dicts of the variable come from outside of the function.
     fn is_foreign(&self, variable: &Variable, at: At) -> bool {
         match variable.over {
-            Some((before, rows)) if variable.assigned.is_empty() && before.line < at.line => self
-                .variable(rows)
-                .is_none_or(|rows| self.is_foreign(rows, before)),
+            Some((before, rows)) if before.line < at.line => {
+                !self.is_seen(rows, &mut HashSet::new())
+            }
             _ => self.may_be_given(variable, at),
+        }
+    }
+
+    /// Whether the function itself writes all dicts of a list.
+    fn is_seen(&self, id: Id, met: &mut HashSet<Name>) -> bool {
+        match &self.node(id).kind {
+            Kind::Name(Some(name)) => {
+                let Some(variable) = self.variables.get(*name) else {
+                    return false;
+                };
+                let mut all = variable.assigned.iter().chain(&variable.added);
+                let is_own = !variable.is_given && !variable.is_unclear;
+                !met.insert(*name)
+                    || (is_own
+                        && !variable.assigned.is_empty()
+                        && all.all(|(_, value)| self.is_seen(*value, met)))
+            }
+            Kind::List(items) | Kind::Joined(_, items) => {
+                items.iter().all(|item| self.is_seen(*item, met))
+            }
+            Kind::Made(item) | Kind::Last(item) | Kind::Star(item) => self.is_seen(*item, met),
+            Kind::Dict(_) | Kind::Literal(_) => true,
+            _ => false,
         }
     }
 
@@ -376,48 +435,46 @@ impl Written {
 
     /// The keys and values of a dict, or of each dict in a list, at a moment.
     pub(crate) fn entries(&self, id: Id, when: Moment) -> Vec<Entry> {
+        self.held(id, when, &mut Known::new())
+    }
+
+    /// The entries of a value; `known` has those that are found already, so that a list that holds
+    /// itself leads to an end.
+    fn held(&self, id: Id, when: Moment, known: &mut Known) -> Vec<Entry> {
+        if let Some(found) = known.get(&(id, when)) {
+            return found.clone();
+        }
+        known.insert((id, when), Vec::new());
         let mut found = Vec::new();
-        self.add_entries(id, when, &mut HashSet::new(), &mut found);
+        self.add_entries(id, when, known, &mut found);
         let mut met = HashSet::new();
         found.retain(|one| met.insert((one.key, one.value)));
+        known.insert((id, when), found.clone());
         found
     }
 
-    fn add_entries(
-        &self,
-        id: Id,
-        when: Moment,
-        met: &mut HashSet<(Id, Moment)>,
-        found: &mut Vec<Entry>,
-    ) {
-        if !met.insert((id, when)) {
-            return;
-        }
+    fn add_entries(&self, id: Id, when: Moment, known: &mut Known, found: &mut Vec<Entry>) {
         match &self.node(id).kind {
             Kind::Name(_) => {
                 if let Some(variable) = self.variable(id) {
-                    self.add_held(variable, when, met, found);
+                    self.add_held(variable, when, known, found);
                 }
             }
             Kind::Joined(joint, values) => {
                 let when = joint.moment(when);
                 for value in values {
-                    self.add_entries(*value, when, met, found);
+                    found.extend(self.held(*value, when, known));
                 }
             }
             Kind::List(items) => {
                 for item in items {
-                    self.add_entries(*item, when, met, found);
+                    found.extend(self.held(*item, when, known));
                 }
             }
-            Kind::Made(item) | Kind::Last(item) => self.add_entries(*item, when, met, found),
-            Kind::Star(item) => self.add_entries(*item, when.copied(), met, found),
+            Kind::Made(item) | Kind::Last(item) => found.extend(self.held(*item, when, known)),
+            Kind::Star(item) => found.extend(self.held(*item, when.copied(), known)),
             Kind::Dict(items) => {
-                let own: HashSet<_> = items
-                    .iter()
-                    .filter_map(|(key, _)| self.text((*key)?))
-                    .collect();
-                for (key, value) in items {
+                for (index, (key, value)) in items.iter().enumerate() {
                     if let Some(key) = *key {
                         found.push(Entry {
                             key,
@@ -427,11 +484,15 @@ impl Written {
                         });
                         continue;
                     }
-                    let mut base = Vec::new();
-                    self.add_entries(*value, when.copied(), met, &mut base);
-                    let is_kept =
-                        |one: &Entry| self.text(one.key).is_none_or(|key| !own.contains(key));
-                    found.extend(base.into_iter().filter(is_kept));
+                    let later = items.iter().skip(index);
+                    let later: HashSet<_> =
+                        later.filter_map(|(key, _)| self.text((*key)?)).collect();
+                    let base = self.held(*value, when.copied(), known).into_iter();
+                    found.extend(
+                        base.filter(|one| {
+                            self.text(one.key).is_none_or(|key| !later.contains(key))
+                        }),
+                    );
                 }
             }
             _ => {}
@@ -443,32 +504,37 @@ impl Written {
         &self,
         variable: &Variable,
         when: Moment,
-        met: &mut HashSet<(Id, Moment)>,
+        known: &mut Known,
         found: &mut Vec<Entry>,
     ) {
         let loops: Vec<_> = variable
             .loops
             .iter()
             .filter_map(|name| self.variables.get(*name))
-            .filter(|one| one.over.is_some())
             .collect();
         if variable.is_emptied || loops.iter().any(|one| one.is_emptied) {
             return;
         }
         let mut held = Vec::new();
         if let Some((at, over)) = variable.over.filter(|(at, _)| at.line < when.seen.line) {
-            self.add_entries(over, when.before(at), met, &mut held);
+            held.extend(self.held(over, when.before(at), known));
         } else if !variable.is_unclear {
             self.add_written(variable, when, |value, when| {
-                self.add_entries(value, when, met, &mut held);
+                held.extend(self.held(value, when, known));
             });
         }
         let is_own = !self.is_foreign(variable, when.seen);
         if !variable.is_unclear || (variable.is_given && variable.assigned.is_empty()) {
-            self.add_items(variable, when, is_own, &mut held);
+            held.extend(self.items(variable, when, is_own, known));
         }
         for one in &loops {
-            self.add_items(one, Moment::of(when.until), is_own, &mut held);
+            if one
+                .over
+                .is_some_and(|(at, _)| self.counts(variable, at, when))
+            {
+                let is_own = is_own && !self.is_foreign(one, when.until);
+                held.extend(self.items(one, Moment::of(when.until), is_own, known));
+            }
         }
         let is_removed = |one: &Entry| {
             let mut all = std::iter::once(variable).chain(loops.iter().copied());
@@ -479,7 +545,15 @@ impl Written {
         found.extend(held);
     }
 
-    fn add_items(&self, variable: &Variable, when: Moment, is_own: bool, found: &mut Vec<Entry>) {
+    /// What the code puts into the dicts of a variable.
+    fn items(
+        &self,
+        variable: &Variable,
+        when: Moment,
+        is_own: bool,
+        known: &mut Known,
+    ) -> Vec<Entry> {
+        let mut found = Vec::new();
         for (items, is_added) in [(&variable.items, false), (&variable.inner, true)] {
             for (at, key, value) in items {
                 if self.counts(variable, *at, when) {
@@ -494,48 +568,91 @@ impl Written {
         }
         for (at, dict) in &variable.merged {
             if self.counts(variable, *at, when) {
-                let merged = self.entries(*dict, Moment::of(*at)).into_iter();
+                let merged = self.held(*dict, Moment::of(*at), known).into_iter();
                 found.extend(merged.map(|one| Entry {
                     is_own: one.is_own && is_own,
                     ..one
                 }));
             }
         }
+        found
     }
 
     /// All that a dict ever holds under a key; nothing when other code may have changed the dict.
-    pub(crate) fn kept(&self, owner: Start, key: &str) -> Vec<Span> {
+    pub(crate) fn kept(&self, owner: Start, key: &str) -> Kept {
         let variable = self
             .variable_at(owner)
-            .filter(|one| one.closed_until.is_some_and(|until| owner < until));
-        let Some(variable) = variable.filter(|one| one.is_plain()) else {
-            return Vec::new();
-        };
-        let made = variable
-            .assigned
-            .first()
-            .map(|(_, id)| &self.node(*id).kind);
-        let Some(Kind::Dict(made)) = made else {
-            return Vec::new();
-        };
-        if made.iter().any(|(key, _)| key.is_none()) {
-            return Vec::new();
-        }
-        let made = made
-            .iter()
-            .filter_map(|(key, value)| Some(((*key)?, *value)));
-        let later = variable.items.iter().map(|(_, key, value)| (*key, *value));
-        made.chain(later)
-            .filter(|(name, _)| self.text(*name) == Some(key))
-            .map(|(_, value)| self.node(value).span)
-            .collect()
+            .filter(|one| self.is_closed(one, owner));
+        variable
+            .and_then(|one| self.kept_in(one, key))
+            .unwrap_or_default()
     }
-}
 
-impl Variable {
-    /// Whether the variable is set only once.
-    fn is_plain(&self) -> bool {
-        self.assigned.len() == 1 && !self.is_unclear && self.merged.is_empty()
+    fn kept_in(&self, variable: &Variable, key: &str) -> Option<Kept> {
+        let is_key = |one: Id| self.text(one) == Some(key);
+        if variable.inner.iter().any(|(_, one, _)| is_key(*one)) {
+            return None;
+        }
+        let mut found = Kept {
+            is_sure: !variable.removed.contains(key),
+            values: Vec::new(),
+        };
+        let mut add = |items: &Items| {
+            let own = items.iter().filter(|(one, _)| one.is_some_and(is_key));
+            let count = found.values.len();
+            found
+                .values
+                .extend(own.map(|(_, value)| self.node(*value).span));
+            found.values.len() > count
+        };
+        let mut is_everywhere = true;
+        for (_, id) in &variable.assigned {
+            for dict in self.dicts(*id)? {
+                is_everywhere &= add(dict);
+            }
+        }
+        for (_, id) in &variable.merged {
+            if let Kind::Dict(items) = &self.node(*id).kind {
+                add(items);
+            }
+        }
+        for (_, one, value) in &variable.items {
+            add(&[(Some(*one), *value)]);
+        }
+        found.is_sure &= is_everywhere;
+        Some(found)
+    }
+
+    /// The dicts that a value may be, when all of them are written there with all their keys.
+    fn dicts(&self, id: Id) -> Option<Vec<&Items>> {
+        match &self.node(id).kind {
+            Kind::Dict(items) => items
+                .iter()
+                .all(|(key, _)| key.is_some())
+                .then(|| vec![&items[..]]),
+            Kind::Joined(Joint::Either, values) => {
+                let all: Option<Vec<_>> = values.iter().map(|value| self.dicts(*value)).collect();
+                Some(all?.concat())
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether only the function itself could change the dict that a variable has at a place.
+    fn is_closed(&self, variable: &Variable, owner: Start) -> bool {
+        let is_known = !variable.is_unclear && !variable.is_given;
+        let is_plain = is_known && !variable.closed.is_empty();
+        let mut dicts = variable.closed.iter().zip(&variable.assigned);
+        is_plain
+            && variable.closed.len() == variable.assigned.len()
+            && dicts.all(|((start, until), (at, _))| {
+                if *start < owner {
+                    return owner < *until;
+                }
+                // Only a loop comes back to a place before the assignment.
+                let is_loop = |block: usize| self.blocks.get(block).is_some_and(|one| one.is_loop);
+                !self.around(at.block).any(is_loop)
+            })
     }
 }
 

@@ -57,6 +57,11 @@ class Good(models.Model):
         base["name"] = name
         return self.create([*rows, base])
 
+    def named(self) -> str:
+        values = {"name": "x"}
+        self.create(values)
+        return values["name"]
+
     @api.onchange("partner_id")
     def _onchange_partner(self) -> None:
         self.name = self.partner_id.name or ""

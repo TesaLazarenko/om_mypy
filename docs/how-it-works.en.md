@@ -70,19 +70,22 @@ calls such a method still gets their own records.
 what the variable may hold at that place:
 
 - what it was assigned, also in different branches of an `if`; an assignment that surely ran later replaces the ones
-  before it, and a branch that ends with `return` or `raise` does not count after it;
+  before it, also when it is in every branch or in `with`, and a branch that ends with `return` or `raise` does not count
+  after it;
 - what `+=`, `values["name"] = …`, `update`, `setdefault`, `append`, `extend` and `values["line_ids"].append(…)` add;
 - the keys of the base in `dict(base, name="x")`, `{**base, "name": "x"}` and `base.copy()`;
 - changes of a dict after `rows.append(values)` and in the loop `for values in rows`: it is the same dict.
 
-Values that a method puts into the `vals` it gets are checked too, but unknown keys are allowed there, because another
-module may take them out. A message shows the line where the name is written.
+Values that a method puts into the `vals` it gets, or in a loop into rows that another method made, are checked too, but
+unknown keys are allowed there, because another module may take them out. A message shows the line where the name is
+written.
 
 **Types of values.** After `vals = {"name": "x"}` mypy would take all values for texts. `src/passed.rs` finds the dicts and
 lists of a method that reach `create`, `write`, `new`, `copy` or `copy_data`; mypy reads them as `dict[Any, Any]`, and the
 plugin checks the type of each value against its field. `vals["name"]` read back has the type of what was written until
-the dict is passed on; after that other code may have changed it, so it is `Any`. Variables with annotations stay as
-written.
+the dict is passed on; after that other code may have changed it, so it is `Any`. In rows of a list that gets different
+values it is `Any` too. A dict that gets nothing after its only assignment keeps the type that mypy gives it, and
+variables with annotations stay as written.
 
 **Extra keys.** A key that `create`, `write`, `copy` or `new` of the model takes out with `pop("…")` need not be a field.
 

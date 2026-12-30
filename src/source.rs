@@ -6,12 +6,13 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use ruff_python_ast::visitor::{self, Visitor};
-use ruff_python_ast::{CmpOp, Expr, ExprCall, ExprCompare, ExprDict, ExprName, Stmt};
+use ruff_python_ast::{CmpOp, Expr, ExprCall, ExprCompare, ExprDict, ExprName, Stmt, UnaryOp};
 use ruff_python_parser::parse_module;
 use ruff_text_size::{Ranged, TextSize};
 
 use crate::lines::Lines;
 use crate::opened::{Opened, opened};
+use crate::passed::{is_dict_call, is_written};
 use crate::written::Start;
 
 /// An attribute in a file: the line, the column and the name.
@@ -382,7 +383,7 @@ impl<'a> Visitor<'a> for Reader<'_> {
 }
 
 /// Methods that leave the values of a dict as they are.
-const READING: [&str; 5] = ["copy", "get", "items", "keys", "values"];
+const READING: [&str; 6] = ["copy", "get", "items", "keys", "pop", "values"];
 
 /// How a function uses its variables.
 #[derive(Default)]
@@ -402,7 +403,7 @@ impl<'a> Visitor<'a> for Uses<'a> {
                 self.visit_expr(&assign.value);
                 for target in &assign.targets {
                     match target {
-                        Expr::Name(name) if assign.value.is_dict_expr() => {
+                        Expr::Name(name) if is_written(&assign.value) => {
                             self.dicts.push((name, self.loops.clone()));
                         }
                         Expr::Subscript(item) if item.slice.is_string_literal_expr() => {
@@ -418,12 +419,27 @@ impl<'a> Visitor<'a> for Uses<'a> {
                 }
             }
             Stmt::AugAssign(assign) => {
-                if let Expr::Subscript(item) = &*assign.target {
+                if let Expr::Subscript(item) = &*assign.target
+                    && !item.slice.is_string_literal_expr()
+                {
                     self.open(&item.value);
                 }
                 visitor::walk_stmt(self, statement);
             }
             Stmt::Return(result) if result.value.as_ref().is_some_and(|one| one.is_name_expr()) => {
+            }
+            Stmt::Expr(one) if let Some(call) = filling(&one.value) => {
+                self.visit_arguments(&call.arguments);
+            }
+            Stmt::If(one) => {
+                self.test(&one.test);
+                self.visit_body(&one.body);
+                for clause in &one.elif_else_clauses {
+                    if let Some(test) = &clause.test {
+                        self.test(test);
+                    }
+                    self.visit_body(&clause.body);
+                }
             }
             Stmt::For(_) | Stmt::While(_) => {
                 self.loops.push(statement.start());
@@ -438,6 +454,26 @@ impl<'a> Visitor<'a> for Uses<'a> {
         match expression {
             Expr::Name(_) => self.open(expression),
             Expr::Subscript(item) if item.value.is_name_expr() => self.visit_expr(&item.slice),
+            Expr::UnaryOp(one) if one.op == UnaryOp::Not => self.test(&one.operand),
+            Expr::Dict(dict) => {
+                for item in &dict.items {
+                    match &item.key {
+                        Some(key) => {
+                            self.visit_expr(key);
+                            self.visit_expr(&item.value);
+                        }
+                        None => self.test(&item.value),
+                    }
+                }
+            }
+            Expr::Call(call) if is_dict_call(call) => {
+                for base in &call.arguments.args {
+                    self.test(base);
+                }
+                for one in &call.arguments.keywords {
+                    self.visit_expr(&one.value);
+                }
+            }
             Expr::Call(call) => {
                 if let Expr::Attribute(method) = &*call.func
                     && method.value.is_name_expr()
@@ -464,6 +500,15 @@ impl<'a> Visitor<'a> for Uses<'a> {
 }
 
 impl<'a> Uses<'a> {
+    /// Visits an expression that gives nobody the dict itself: `if values`, `{**values}`.
+    fn test(&mut self, expression: &'a Expr) {
+        match expression {
+            Expr::Name(_) => {}
+            Expr::BoolOp(one) => one.values.iter().for_each(|value| self.test(value)),
+            _ => self.visit_expr(expression),
+        }
+    }
+
     fn open(&mut self, owner: &'a Expr) {
         if let Expr::Name(name) = owner {
             let place = name.range.start();
@@ -479,12 +524,36 @@ impl<'a> Uses<'a> {
             .open
             .iter()
             .filter(|(name, ..)| *name == dict.id.as_str());
-        let places = own.map(|(_, place, loops)| {
+        let places = own.filter_map(|(_, place, loops)| {
+            // What was given away before is another dict, unless a loop comes there again.
+            let is_met =
+                *place > dict.range.start() || loops.iter().any(|one| around.contains(one));
             let mut outer = loops.iter().filter(|one| !around.contains(one));
-            outer.next().copied().unwrap_or(*place)
+            is_met.then(|| outer.next().copied().unwrap_or(*place))
         });
         places.min().unwrap_or(end)
     }
+}
+
+/// The call that puts known keys into a dict: `values.update(name=1)`,
+/// `values.setdefault("name", 1)`.
+fn filling(value: &Expr) -> Option<&ExprCall> {
+    let call = value.as_call_expr()?;
+    let method = call.func.as_attribute_expr()?;
+    let is_text = |key: Option<&Expr>| key.is_some_and(Expr::is_string_literal_expr);
+    let is_known = |value: &Expr| {
+        let dict = value.as_dict_expr();
+        dict.is_some_and(|dict| dict.items.iter().all(|one| is_text(one.key.as_ref())))
+    };
+    let is_filling = match method.attr.as_str() {
+        "update" => {
+            let mut named = call.arguments.keywords.iter();
+            call.arguments.args.iter().all(is_known) && named.all(|one| one.arg.is_some())
+        }
+        "setdefault" => call.arguments.args.len() == 2 && is_text(call.arguments.args.first()),
+        _ => false,
+    };
+    (is_filling && method.value.is_name_expr()).then_some(call)
 }
 
 #[cfg(test)]
@@ -553,7 +622,7 @@ def f(self, key):
         let found = Source::new(text).closed;
         let mut lines: Vec<_> = found.into_iter().map(|(from, to)| (from.0, to.0)).collect();
         lines.sort_unstable();
-        assert_eq!(lines, [(3, 13), (5, 6), (7, 8), (9, 10)]);
+        assert_eq!(lines, [(3, 13), (5, 6), (7, 13), (9, 10)]);
     }
 
     #[test]

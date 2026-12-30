@@ -18,7 +18,9 @@ use ruff_text_size::{Ranged, TextRange};
 use crate::lines::Lines;
 use crate::orm;
 use crate::passed::{copied, is_dict_call};
-use crate::written::{At, Block, End, Id, Joint, Kind, Name, Node, Start, Variable, Written};
+use crate::written::{
+    At, Block, End, Id, Joint, Kind, Name, Node, Settled, Start, Variable, Written,
+};
 
 /// Methods that take something out of a list or a dict.
 const REMOVING: [&str; 4] = ["clear", "pop", "popitem", "remove"];
@@ -34,6 +36,7 @@ pub(crate) fn read(text: &str, closed: &HashMap<Start, Start>) -> Written {
         known: HashMap::new(),
         block: 0,
         next: Block::default(),
+        settled: HashMap::new(),
     };
     reader.written.blocks.push(Block::default());
     if let Ok(module) = parse_module(text) {
@@ -55,6 +58,8 @@ struct Reader<'t> {
     block: usize,
     /// What the statement around tells about its blocks.
     next: Block,
+    /// The variables that surely get a value in each block.
+    settled: HashMap<usize, HashSet<Name>>,
 }
 
 /// What has names of its own.
@@ -267,8 +272,13 @@ impl Reader<'_> {
 
     /// Remembers what a statement gives to variables.
     fn take(&mut self, statement: &Stmt) {
+        // A value that is written on several lines may still need the old one of the variable.
+        let place = match statement {
+            Stmt::For(_) | Stmt::With(_) => statement.start(),
+            _ => statement.end(),
+        };
         let line = At {
-            line: self.lines.line(statement.start()),
+            line: self.lines.line(place),
             block: self.block,
         };
         match statement {
@@ -320,10 +330,14 @@ impl Reader<'_> {
             Expr::Tuple(_) | Expr::List(_) => self.forget(target),
             Expr::Name(name) => {
                 let place = self.lines.place(name.range.start());
-                let closed_until = self.closed.get(&place).copied();
+                let until = self.closed.get(&place).copied();
                 if let Some(variable) = self.variable(target) {
                     variable.assigned.push((line, value));
-                    variable.closed_until = closed_until;
+                    variable.closed.extend(until.map(|until| (place, until)));
+                    variable.over = None;
+                }
+                if let Some(name) = self.name_of(target) {
+                    self.settle(name, line.line, line, false);
                 }
             }
             Expr::Attribute(part) => {
@@ -338,6 +352,56 @@ impl Reader<'_> {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Remembers that a variable surely has a new value after a place.
+    fn settle(&mut self, name: Name, since: usize, at: At, leaves_loop: bool) {
+        if let Some(variable) = self.written.variables.get_mut(name) {
+            variable.settled.push(Settled {
+                since,
+                at,
+                leaves_loop,
+            });
+        }
+        self.settled.entry(at.block).or_default().insert(name);
+    }
+
+    /// Finds the variables that every way through a statement sets or never comes to its end;
+    /// `first` is the first block in it.
+    fn settle_after(&mut self, statement: &Stmt, first: usize) {
+        let blocks = self.written.blocks.iter().enumerate().skip(first);
+        let inner = blocks.filter(|(_, one)| one.parent == Some(self.block));
+        let inner: Vec<_> = inner.map(|(index, one)| (index, one.end)).collect();
+        let ways = ways(statement, &inner);
+        let of = |block: &usize| self.settled.get(block);
+        let is_ended = |way: &[(usize, End)], end: Option<End>| {
+            way.iter().any(|(_, one)| match end {
+                Some(end) => *one == end,
+                None => *one != End::Open,
+            })
+        };
+        let names: HashSet<_> = ways
+            .iter()
+            .flatten()
+            .filter_map(|(block, _)| of(block))
+            .flatten()
+            .copied()
+            .collect();
+        let is_set = |name: &Name| {
+            ways.iter().all(|way| {
+                let mut all = way.iter().filter_map(|(block, _)| of(block));
+                is_ended(way, None) || all.any(|names| names.contains(name))
+            })
+        };
+        let names: Vec<_> = names.into_iter().filter(is_set).collect();
+        let leaves_loop = ways.iter().any(|way| is_ended(way, Some(End::Loop)));
+        let at = At {
+            line: self.lines.line(statement.end()),
+            block: self.block,
+        };
+        for name in names {
+            self.settle(name, self.lines.line(statement.start()), at, leaves_loop);
         }
     }
 
@@ -466,13 +530,9 @@ impl Reader<'_> {
             return;
         };
         variable.over = is_new.then_some((at, rows));
-        if variable.is_given {
-            variable.is_given = false;
-        } else if let Some(over) = over {
-            variable.is_given = true;
-            if let Some(over) = self.written.variables.get_mut(over) {
-                over.loops.push(name);
-            }
+        variable.is_given = !variable.is_given && over.is_some();
+        if let Some(over) = over.and_then(|over| self.written.variables.get_mut(over)) {
+            over.loops.push(name);
         }
     }
 
@@ -549,23 +609,20 @@ impl<'a> Visitor<'a> for Reader<'_> {
                     ..Block::default()
                 };
                 let outer = mem::replace(&mut self.next, next);
+                let first = self.written.blocks.len();
                 visitor::walk_stmt(self, statement);
                 self.next = outer;
+                self.settle_after(statement, first);
             }
         }
     }
 
     fn visit_body(&mut self, body: &'a [Stmt]) {
-        let end = match body.last() {
-            Some(Stmt::Return(_) | Stmt::Raise(_)) => End::Function,
-            Some(Stmt::Continue(_) | Stmt::Break(_)) => End::Loop,
-            _ => End::Open,
-        };
         let outer = self.block;
         self.block = self.written.blocks.len();
         self.written.blocks.push(Block {
             parent: Some(outer),
-            end,
+            end: end_of(body),
             choice: self.next.choice,
             is_loop: self.next.is_loop,
         });
@@ -617,6 +674,79 @@ impl Reader<'_> {
             _ => {}
         }
     }
+}
+
+/// How a block ends: only the last statement tells it.
+fn end_of(body: &[Stmt]) -> End {
+    let joined = |ends: &[End]| {
+        if ends.contains(&End::Open) {
+            End::Open
+        } else if ends.contains(&End::Loop) {
+            End::Loop
+        } else {
+            End::Function
+        }
+    };
+    match body.last() {
+        Some(Stmt::Return(_) | Stmt::Raise(_)) => End::Function,
+        Some(Stmt::Continue(_) | Stmt::Break(_)) => End::Loop,
+        Some(Stmt::With(with)) => end_of(&with.body),
+        Some(Stmt::If(one)) if has_else(one) => {
+            let others = one.elif_else_clauses.iter().map(|one| end_of(&one.body));
+            let ends: Vec<_> = others.chain([end_of(&one.body)]).collect();
+            joined(&ends)
+        }
+        Some(Stmt::Match(one)) if is_exhaustive(one) => {
+            let ends: Vec<_> = one.cases.iter().map(|one| end_of(&one.body)).collect();
+            joined(&ends)
+        }
+        Some(Stmt::Try(one)) => {
+            let last = end_of(&one.finalbody);
+            if last != End::Open {
+                return last;
+            }
+            let body = match end_of(&one.body) {
+                End::Open => end_of(&one.orelse),
+                end => end,
+            };
+            let handlers = one.handlers.iter().map(|one| {
+                let ExceptHandler::ExceptHandler(one) = one;
+                end_of(&one.body)
+            });
+            let ends: Vec<_> = handlers.chain([body]).collect();
+            joined(&ends)
+        }
+        _ => End::Open,
+    }
+}
+
+fn has_else(one: &ast::StmtIf) -> bool {
+    let last = one.elif_else_clauses.last();
+    last.is_some_and(|one| one.test.is_none())
+}
+
+fn is_exhaustive(one: &ast::StmtMatch) -> bool {
+    let last = one.cases.last();
+    last.is_some_and(|one| one.guard.is_none() && one.pattern.is_irrefutable())
+}
+
+/// The ways through a statement, each with its blocks; none when it may run no block at all.
+fn ways(statement: &Stmt, inner: &[(usize, End)]) -> Vec<Vec<(usize, End)>> {
+    let is_any = match statement {
+        Stmt::With(_) => true,
+        Stmt::If(one) => has_else(one),
+        Stmt::Match(one) => is_exhaustive(one),
+        Stmt::Try(_) => {
+            let [body, handlers @ .., orelse, last] = inner else {
+                return Vec::new();
+            };
+            let handlers = handlers.iter().map(|one| vec![*one, *last]);
+            return handlers.chain([vec![*body, *orelse, *last]]).collect();
+        }
+        _ => false,
+    };
+    let all = inner.iter().filter(|_| is_any);
+    all.map(|one| vec![*one]).collect()
 }
 
 /// The names that a block binds.
@@ -868,6 +998,62 @@ else:
     }
 
     #[test]
+    fn every_way_through_a_statement_replaces() {
+        for ways in [
+            "if flag:\n    v = {'b': 1}\nelse:\n    v = {'c': 1}",
+            "if flag:\n    v = {'b': 1}\n    v = {'c': 1}\nelif given:\n    return\nelse:\n    v = {'b': 1}",
+            "with given:\n    if flag:\n        v = {'b': 1}\n    else:\n        v = {'c': 1}",
+            "try:\n    v = {'b': 1}\nexcept A:\n    raise\nexcept B:\n    v = {'c': 1}",
+            "match flag:\n    case 1:\n        v = {'b': 1}\n    case _:\n        v = {'c': 1}",
+        ] {
+            let text = format!("v = {{'a': 1}}\n{ways}\nself.create(v)");
+            assert_eq!(created(&text), ["b", "c"], "{ways}");
+        }
+        for ways in [
+            "if flag:\n    v = {'b': 1}",
+            "try:\n    v = {'b': 1}\nexcept A:\n    pass",
+            "match flag:\n    case 1:\n        v = {'b': 1}",
+            "for one in given:\n    v = {'b': 1}",
+        ] {
+            let text = format!("v = {{'a': 1}}\n{ways}\nself.create(v)");
+            assert_eq!(created(&text), ["a", "b"], "{ways}");
+        }
+    }
+
+    #[test]
+    fn branches_that_leave_do_not_count() {
+        for end in [
+            "with given:\n        return v",
+            "if given:\n        return v\n    else:\n        raise A",
+            "try:\n        return v\n    except A:\n        raise",
+        ] {
+            let text =
+                format!("v = {{'a': 1}}\nif flag:\n    v = {{'b': 1}}\n    {end}\nself.create(v)");
+            assert_eq!(created(&text), ["a"], "{end}");
+        }
+        let text = "
+for one in given:
+    v = {'a': 1}
+    if flag:
+        v = {'b': 1}
+        break
+    v = {'c': 1}
+self.create(v)";
+        assert_eq!(created(text), ["b", "c"]);
+    }
+
+    #[test]
+    fn a_variable_may_get_the_result() {
+        let text = "
+v = {'a': 1}
+v = self.create(
+    v
+)";
+        let text = text.replace("create(\n    v", "create([\n    v]");
+        assert_eq!(created(&text), ["a"]);
+    }
+
+    #[test]
     fn copies_and_other_names_are_followed() {
         assert_eq!(
             created("self.create(dict(given, a=1, **{'b': 1}))"),
@@ -879,6 +1065,14 @@ v = {**base, 'b': 2}
 base['c'] = 1
 self.create(v.copy())";
         assert_eq!(created(text), ["a", "b"]);
+        assert_eq!(
+            created("v = {'a': 1, 'b': 1}\nself.create([{**v, 'a': 2}, v])"),
+            ["a", "a", "b"]
+        );
+        assert_eq!(
+            created("v = {'a': 1}\nself.create({'a': 2, **v})"),
+            ["a", "a"]
+        );
         let text = "
 v = {'a': 1}
 rows = [v]
@@ -917,6 +1111,33 @@ for v in given:
     v['b'] = 1
     self.create(v)";
         assert_eq!(created(text), ["b?"]);
+        for rows in ["given if flag else [given]", "self.made()", "[*given]"] {
+            let text = format!("rows = {rows}\nfor v in rows:\n    v['b'] = 1\nself.create(rows)");
+            assert_eq!(created(&text), ["b?"], "{rows}");
+        }
+        let text = "
+rows = [{'a': 1}]
+for v in rows:
+    v = {'b': 1}
+    v['c'] = 1
+self.create(rows)";
+        assert_eq!(created(text), ["a"]);
+        let text = "
+rows = [{'a': 1}]
+for v in rows:
+    v['b'] = 1
+rows = [{'c': 1}]
+self.create(rows)";
+        assert_eq!(created(text), ["c"]);
+        let text = "
+other = [{'a': 1}]
+for v in other:
+    v['c'] = 1
+rows = [{'a': 1, 'b': 1}]
+for v in rows:
+    v.pop('b')
+self.create(rows)";
+        assert_eq!(created(text), ["a"]);
         let text = "
 rows = []
 for one in given:
@@ -958,6 +1179,7 @@ self.create(v)";
     fn values_kept_under_a_key_are_found() {
         let text = "values = {'a': 1}\nvalues['a'] = 2\nvalues['b'] = 3\n";
         let written = read(text, &HashMap::from([((1, 0), (99, 0))]));
-        assert_eq!(written.kept((1, 0), "a"), [(1, 15, 1, 16), (2, 14, 2, 15)]);
+        let kept = written.kept((1, 0), "a");
+        assert_eq!(kept.values, [(1, 15, 1, 16), (2, 14, 2, 15)]);
     }
 }

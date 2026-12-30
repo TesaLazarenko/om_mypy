@@ -6,7 +6,9 @@
 use std::collections::HashSet;
 
 use ruff_python_ast::visitor::{self, Visitor};
-use ruff_python_ast::{self as ast, BoolOp, Expr, ExprCall, Operator, Stmt, StmtFunctionDef};
+use ruff_python_ast::{
+    self as ast, Arguments, BoolOp, Expr, ExprCall, Operator, Stmt, StmtFunctionDef,
+};
 
 /// Methods of records that get values; a dict has `update` too.
 const TAKING: [&str; 5] = ["copy", "copy_data", "create", "new", "write"];
@@ -25,6 +27,7 @@ enum Role {
 /// The names of the variables with values, and of those with lists of commands.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Passed<'a> {
+    /// Without those that never get anything but one plain value: mypy knows their types.
     pub(crate) values: HashSet<&'a str>,
     pub(crate) commands: HashSet<&'a str>,
 }
@@ -38,7 +41,10 @@ pub(crate) fn passed(function: &StmtFunctionDef) -> Passed<'_> {
     }
     let mut found = Found::default();
     for value in &uses.taken {
-        found.add(value, Role::Values);
+        match value {
+            Expr::Name(name) => found.meet(name.id.as_str(), Role::Values),
+            _ => found.add(value, Role::Values),
+        }
     }
     while let Some((name, role)) = found.waiting.pop() {
         for (_, write) in uses.writes.iter().filter(|(owner, _)| *owner == name) {
@@ -46,7 +52,10 @@ pub(crate) fn passed(function: &StmtFunctionDef) -> Passed<'_> {
         }
         for (target, over) in &uses.loops {
             if role == Role::Values && *target == name {
-                found.add(over, role);
+                match over {
+                    Expr::Name(over) => found.meet(over.id.as_str(), role),
+                    _ => found.add(over, role),
+                }
             } else if role == Role::Values && is_name(over, name) {
                 found.meet(target, role);
             }
@@ -59,6 +68,7 @@ pub(crate) fn passed(function: &StmtFunctionDef) -> Passed<'_> {
     Passed {
         values: of(Role::Values)
             .filter(|name| uses.holds_dicts(name))
+            .filter(|name| found.joined.contains(name) || uses.is_changed(name))
             .collect(),
         commands: of(Role::Field)
             .filter(|name| uses.holds_commands(name))
@@ -126,6 +136,14 @@ impl<'a> Uses<'a> {
             _ => return,
         };
         let owner = owner.id.as_str();
+        if name == "update" && !is_inner {
+            let named = call.arguments.keywords.iter();
+            let named = named.map(|one| match one.arg {
+                Some(_) => (owner, Write::Key(&one.value)),
+                None => (owner, Write::Whole(&one.value)),
+            });
+            self.writes.extend(named);
+        }
         let write = match (name, first) {
             ("append", Some(value)) if is_inner => Write::Inner(value),
             ("append", Some(value)) => Write::Item(value),
@@ -138,11 +156,21 @@ impl<'a> Uses<'a> {
             _ => return,
         };
         self.writes.push((owner, write));
-        if name == "update" {
-            let named = call.arguments.keywords.iter();
-            let named = named.map(|one| (owner, Write::Key(&one.value)));
-            self.writes.extend(named);
-        }
+    }
+
+    /// Whether a variable gets more than one plain value: itself, under another name or in a loop
+    /// over it.
+    fn is_changed(&self, name: &str) -> bool {
+        let of = |name: &str| {
+            let own = self.writes.iter().filter(|(owner, _)| *owner == name);
+            own.map(|(_, write)| write).collect::<Vec<_>>()
+        };
+        let mut loops = self.loops.iter().filter(|(_, over)| is_name(over, name));
+        let is_plain = matches!(of(name)[..], [Write::Whole(value)] if is_plain(value));
+        let mut others = self.writes.iter();
+        !is_plain
+            || loops.any(|(target, _)| !of(target).is_empty())
+            || others.any(|(_, write)| matches!(write, Write::Whole(value) if may_be(value, name)))
     }
 
     fn whole(&self, name: &str) -> impl Iterator<Item = &'a Expr> {
@@ -216,6 +244,8 @@ impl<'a> Visitor<'a> for Uses<'a> {
 #[derive(Default)]
 struct Found<'a> {
     known: HashSet<(&'a str, Role)>,
+    /// The variables that become a part of another value.
+    joined: HashSet<&'a str>,
     waiting: Vec<(&'a str, Role)>,
 }
 
@@ -240,7 +270,10 @@ impl<'a> Found<'a> {
     /// Goes over the parts of an expression with a role.
     fn add(&mut self, value: &'a Expr, role: Role) {
         match (value, role) {
-            (Expr::Name(name), Role::Values | Role::Field) => self.meet(name.id.as_str(), role),
+            (Expr::Name(name), Role::Values | Role::Field) => {
+                self.joined.insert(name.id.as_str());
+                self.meet(name.id.as_str(), role);
+            }
             (Expr::If(one), _) => {
                 self.add(&one.body, role);
                 self.add(&one.orelse, role);
@@ -307,6 +340,17 @@ fn is_name(value: &Expr, name: &str) -> bool {
     matches!(value, Expr::Name(one) if one.id.as_str() == name)
 }
 
+/// Whether a value may be what the variable holds, or a copy of it.
+fn may_be(value: &Expr, name: &str) -> bool {
+    match value {
+        Expr::If(one) => may_be(&one.body, name) || may_be(&one.orelse, name),
+        Expr::BoolOp(one) => one.values.iter().any(|value| may_be(value, name)),
+        Expr::BinOp(one) => may_be(&one.left, name) || may_be(&one.right, name),
+        Expr::Call(call) => copied(call).is_some_and(|value| may_be(value, name)),
+        _ => is_name(value, name),
+    }
+}
+
 /// Whether the call is `Command.create(…)` or another command.
 fn is_command(call: &ExprCall) -> bool {
     let Expr::Attribute(method) = &*call.func else {
@@ -367,6 +411,50 @@ pub(crate) fn copied(call: &ExprCall) -> Option<&Expr> {
     }
 }
 
+/// Whether mypy finds the type of a value for a record itself: one dict, or a list of alike ones.
+fn is_plain(value: &Expr) -> bool {
+    match value {
+        Expr::Dict(dict) => {
+            let mut items = dict.items.iter();
+            !dict.is_empty() && items.all(|one| one.key.is_some() && is_filled(&one.value))
+        }
+        Expr::Call(call) => {
+            let Arguments { args, keywords, .. } = &call.arguments;
+            let mut named = keywords.iter();
+            is_dict_call(call)
+                && args.is_empty()
+                && !keywords.is_empty()
+                && named.all(|one| one.arg.is_some() && is_filled(&one.value))
+        }
+        Expr::List(list) => matches!(&list.elts[..], [one] if is_plain(one)),
+        Expr::ListComp(made) => is_plain(&made.elt),
+        _ => false,
+    }
+}
+
+/// Whether there is no `[]` or `{}` in a value: mypy cannot tell what they are for.
+fn is_filled(value: &Expr) -> bool {
+    match value {
+        Expr::Dict(dict) => !dict.is_empty() && dict.items.iter().all(|one| is_filled(&one.value)),
+        Expr::List(list) => !list.is_empty() && list.iter().all(is_filled),
+        Expr::Tuple(tuple) => tuple.iter().all(is_filled),
+        Expr::ListComp(made) => is_filled(&made.elt),
+        Expr::If(one) => is_filled(&one.body) && is_filled(&one.orelse),
+        Expr::BoolOp(one) => one.values.iter().all(is_filled),
+        _ => true,
+    }
+}
+
+/// Whether a value is a dict with all its keys: `{"name": 1}`, `dict(name=1)`.
+pub(crate) fn is_written(value: &Expr) -> bool {
+    match value {
+        Expr::Dict(_) => true,
+        Expr::Call(call) => is_dict_call(call) && call.arguments.args.is_empty(),
+        Expr::If(one) => is_written(&one.body) && is_written(&one.orelse),
+        _ => false,
+    }
+}
+
 /// The type of a value written for a record: `dict` for a dict, `rows` for a list of them.
 pub(crate) fn shape(value: &Expr) -> Option<&'static str> {
     match value {
@@ -416,6 +504,11 @@ mod tests {
         let text = "names = ['a']\nfor one in names:\n    file.write(one)";
         assert_eq!(found(text).0, [""; 0]);
         assert_eq!(found("a = {}\nself.update(a)").0, [""; 0]);
+        for one in ["a = {'x': 1}", "a = dict(x=1)", "a = [{'x': b} for b in c]"] {
+            assert_eq!(found(&format!("{one}\nself.create(a)")).0, [""; 0]);
+            assert_eq!(found(&format!("{one}\na += b\nself.create(a)")).0, ["a"]);
+        }
+        assert_eq!(found("a = {'x': []}\nself.create(a)").0, ["a"]);
     }
 
     #[test]
@@ -434,6 +527,10 @@ a = {}
 a['line_ids'].append(Command.create(line))
 self.create(a)";
         assert_eq!(found(text).0, ["a", "line"]);
+        let text = "a = {'x': 1}\nb = a\nb['y'] = 's'\nself.create(a)";
+        assert_eq!(found(text).0, ["a"]);
+        let text = "lines = [(0, 0, {'x': 1})]\na = {}\na.update(line_ids=lines)\nself.create(a)";
+        assert_eq!(found(text), (names(&["a"]), names(&["lines"])));
         let text = "ids = []\nself.write({'a': [(6, 0, ids), Command.set(ids)]})";
         assert_eq!(found(text).0, [""; 0]);
     }

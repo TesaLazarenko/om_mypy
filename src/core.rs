@@ -1700,8 +1700,10 @@ impl Core {
     }
 
     /// The places of all values that the dict in the variable at a place ever holds under a key.
-    fn kept(&self, path: &str, key: &str, line: usize, column: usize) -> Vec<Span> {
-        self.written(path).kept((line, column), key)
+    /// With them comes whether the key is surely there.
+    fn kept(&self, path: &str, key: &str, line: usize, column: usize) -> (bool, Vec<Span>) {
+        let found = self.written(path).kept((line, column), key);
+        (found.is_sure, found.values)
     }
 
     /// The assignments in the methods of a class that mypy has to read in another way: the place,
