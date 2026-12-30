@@ -130,6 +130,7 @@ class Order(models.Model):
         again = [("name", "=", "x")]
         again = [
             *again,
+            # ! Odoo model "shop.order" has no field "nope"  [odoo-domain]
             ("nope", "=", 1),
         ]
         self.search(again)

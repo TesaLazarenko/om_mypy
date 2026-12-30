@@ -21,6 +21,7 @@ mod made;
 mod names;
 mod opened;
 mod orm;
+mod passed;
 mod reader;
 mod searches;
 mod source;

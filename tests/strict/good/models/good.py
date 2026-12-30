@@ -47,6 +47,16 @@ class Good(models.Model):
             totals[one.name or ""] += one.total
         return totals
 
+    def copies(self, given: dict[str, Any]) -> Good:
+        values = {"name": "x"}
+        values["total"] = 1.5
+        rows = [values, dict(given, name="y")]
+        rows += [{"partner_id": one.partner_id.id} for one in self]
+        name: str = values["name"]
+        base = given.copy()
+        base["name"] = name
+        return self.create([*rows, base])
+
     @api.onchange("partner_id")
     def _onchange_partner(self) -> None:
         self.name = self.partner_id.name or ""

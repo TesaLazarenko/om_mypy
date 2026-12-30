@@ -286,10 +286,11 @@ def _first(args: list[list[Expression]]) -> Expression | None:
 
 def mixed(types: Types, ctx: MethodContext) -> Type:
     """What a collection of different things gives: for mypy it holds `object`, the only type that
-    they share, and nothing could be done with it."""
+    they share, and nothing could be done with it. Values of records are `Any`."""
     if known := _read_value(types, ctx):
         return known
-    is_mixed = any(_is_object(one) for one in flatten(ctx.default_return_type))
+    parts = flatten(ctx.default_return_type)
+    is_mixed = any(_is_object(one) or isinstance(one, AnyType) for one in parts)
     if is_mixed and (kind := _kept(types, ctx)):
         return kind
     return _without_object(ctx.default_return_type, 2)

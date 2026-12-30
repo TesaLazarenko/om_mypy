@@ -8,7 +8,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use ruff_python_ast::visitor::{self, Visitor};
 use ruff_python_ast::{CmpOp, Expr, ExprCall, ExprCompare, ExprDict, ExprName, Stmt};
 use ruff_python_parser::parse_module;
-use ruff_text_size::TextSize;
+use ruff_text_size::{Ranged, TextSize};
 
 use crate::lines::Lines;
 use crate::opened::{Opened, opened};
@@ -40,8 +40,9 @@ pub(crate) struct Source {
     /// `….search([("name", "=", "sale")])`, `env.ref("base.module_sale")`.
     pub(crate) modules: HashSet<String>,
     /// Where functions fill variables with a dict that nothing else can change: each `values = {…}`
-    /// whose name is then only read or written by key, asked for a method of a dict or returned.
-    pub(crate) closed: HashSet<Start>,
+    /// whose name is only read or written by key, asked for a method of a dict or returned before
+    /// the second place, with that place.
+    pub(crate) closed: HashMap<Start, Start>,
     /// Where actions that open a window name their models, and the names:
     /// `{"type": "ir.actions.act_window", "res_model": "sale.order"}`.
     pub(crate) windows: Vec<Spot>,
@@ -304,10 +305,11 @@ impl<'a> Visitor<'a> for Reader<'_> {
         if let Stmt::FunctionDef(function) = statement {
             let mut uses = Uses::default();
             uses.visit_body(&function.body);
-            for name in uses.dicts {
-                if !uses.open.contains(name.id.as_str()) {
+            for (name, loops) in &uses.dicts {
+                let until = uses.opened(name, loops, function.range.end());
+                if name.range.start() < until {
                     let place = self.lines.place(name.range.start());
-                    self.found.closed.insert(place);
+                    self.found.closed.insert(place, self.lines.place(until));
                 }
             }
         }
@@ -385,10 +387,12 @@ const READING: [&str; 5] = ["copy", "get", "items", "keys", "values"];
 /// How a function uses its variables.
 #[derive(Default)]
 struct Uses<'a> {
-    /// The targets of `values = {…}`.
-    dicts: Vec<&'a ExprName>,
-    /// The names of variables whose dict other code may change.
-    open: HashSet<&'a str>,
+    /// The targets of `values = {…}` with the loops around them.
+    dicts: Vec<(&'a ExprName, Vec<TextSize>)>,
+    /// The variables whose dict other code may change, with the places and the loops around them.
+    open: Vec<(&'a str, TextSize, Vec<TextSize>)>,
+    /// The starts of the loops around the statement.
+    loops: Vec<TextSize>,
 }
 
 impl<'a> Visitor<'a> for Uses<'a> {
@@ -398,7 +402,9 @@ impl<'a> Visitor<'a> for Uses<'a> {
                 self.visit_expr(&assign.value);
                 for target in &assign.targets {
                     match target {
-                        Expr::Name(name) if assign.value.is_dict_expr() => self.dicts.push(name),
+                        Expr::Name(name) if assign.value.is_dict_expr() => {
+                            self.dicts.push((name, self.loops.clone()));
+                        }
                         Expr::Subscript(item) if item.slice.is_string_literal_expr() => {
                             self.visit_expr(target);
                         }
@@ -419,15 +425,18 @@ impl<'a> Visitor<'a> for Uses<'a> {
             }
             Stmt::Return(result) if result.value.as_ref().is_some_and(|one| one.is_name_expr()) => {
             }
+            Stmt::For(_) | Stmt::While(_) => {
+                self.loops.push(statement.start());
+                visitor::walk_stmt(self, statement);
+                self.loops.pop();
+            }
             _ => visitor::walk_stmt(self, statement),
         }
     }
 
     fn visit_expr(&mut self, expression: &'a Expr) {
         match expression {
-            Expr::Name(name) => {
-                self.open.insert(name.id.as_str());
-            }
+            Expr::Name(_) => self.open(expression),
             Expr::Subscript(item) if item.value.is_name_expr() => self.visit_expr(&item.slice),
             Expr::Call(call) => {
                 if let Expr::Attribute(method) = &*call.func
@@ -457,15 +466,29 @@ impl<'a> Visitor<'a> for Uses<'a> {
 impl<'a> Uses<'a> {
     fn open(&mut self, owner: &'a Expr) {
         if let Expr::Name(name) = owner {
-            self.open.insert(name.id.as_str());
+            let place = name.range.start();
+            self.open
+                .push((name.id.as_str(), place, self.loops.clone()));
         }
+    }
+
+    /// The place from which on other code may change a dict: the first use that gives it away, or
+    /// the start of the loop that comes to this use again with the same dict.
+    fn opened(&self, dict: &ExprName, around: &[TextSize], end: TextSize) -> TextSize {
+        let own = self
+            .open
+            .iter()
+            .filter(|(name, ..)| *name == dict.id.as_str());
+        let places = own.map(|(_, place, loops)| {
+            let mut outer = loops.iter().filter(|one| !around.contains(one));
+            outer.next().copied().unwrap_or(*place)
+        });
+        places.min().unwrap_or(end)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
-
     use super::Source;
 
     const TEXT: &str = "
@@ -528,7 +551,24 @@ def f(self, key):
     return kept.get('a')
 ";
         let found = Source::new(text).closed;
-        assert_eq!(found, HashSet::from([(3, 4)]));
+        let mut lines: Vec<_> = found.into_iter().map(|(from, to)| (from.0, to.0)).collect();
+        lines.sort_unstable();
+        assert_eq!(lines, [(3, 13), (5, 6), (7, 8), (9, 10)]);
+    }
+
+    #[test]
+    fn a_loop_comes_to_a_dict_again() {
+        let text = "
+def f(self):
+    outer = {'a': 1}
+    for one in self:
+        one.write(outer)
+        inner = {'a': 1}
+        one.write(inner)
+";
+        let found = Source::new(text).closed;
+        assert_eq!(found.get(&(3, 4)), Some(&(4, 4)));
+        assert_eq!(found.get(&(6, 8)), Some(&(7, 18)));
     }
 
     #[test]

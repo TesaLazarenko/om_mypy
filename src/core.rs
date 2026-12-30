@@ -293,6 +293,7 @@ impl Core {
             source: self.source(path),
             written: self.written(path),
             found: Checked::default(),
+            met: HashSet::new(),
         };
         check(&mut call);
         call.found
@@ -1651,7 +1652,7 @@ impl Core {
     fn check_values(&self, place: (String, String), model: &str, span: Span) -> Checked {
         self.checked(&place.0, &place.1, |call| {
             if let Some(id) = call.written.at(span) {
-                call.values(model, id, span.0);
+                call.values(model, id, call.written.moment(id));
             }
         })
     }
@@ -1668,7 +1669,7 @@ impl Core {
         let field = self.field(&place.0, model, name)?;
         Some(self.checked(&place.0, &place.1, |call| {
             if let Some(id) = call.written.at(span) {
-                call.field_value(model, (name, field), id);
+                call.field_value(model, (name, field), id, call.written.moment(id));
             }
         }))
     }
@@ -1683,7 +1684,9 @@ impl Core {
     ) -> Option<(Span, Checked)> {
         let written = self.written(&place.1);
         let value = *written.set.get(&spot)?;
-        let checked = self.checked(&place.0, &place.1, |call| call.related(field, value));
+        let checked = self.checked(&place.0, &place.1, |call| {
+            call.related(field, value, call.written.moment(value));
+        });
         Some((written.node(value).span, checked))
     }
 

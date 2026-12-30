@@ -4,6 +4,7 @@
 //! Reads the values of a file: which name stands for which variable, and what the variables get.
 
 use std::collections::{HashMap, HashSet};
+use std::mem;
 
 use om_struct::Value;
 use ruff_python_ast::visitor::{self, Visitor};
@@ -16,24 +17,28 @@ use ruff_text_size::{Ranged, TextRange};
 
 use crate::lines::Lines;
 use crate::orm;
-use crate::written::{Id, Joint, Kind, Name, Node, Start, Variable, Written};
+use crate::passed::{copied, is_dict_call};
+use crate::written::{At, Block, End, Id, Joint, Kind, Name, Node, Start, Variable, Written};
 
 /// Methods that take something out of a list or a dict.
 const REMOVING: [&str; 4] = ["clear", "pop", "popitem", "remove"];
 
 /// Reads the values of a file; `closed` are the places of variables with dicts that only their
-/// functions change.
-pub(crate) fn read(text: &str, closed: &HashSet<Start>) -> Written {
+/// functions change, and the places from which on other code may do it.
+pub(crate) fn read(text: &str, closed: &HashMap<Start, Start>) -> Written {
     let mut reader = Reader {
         lines: Lines::new(text),
         closed,
         written: Written::default(),
         scopes: Vec::new(),
         known: HashMap::new(),
+        block: 0,
+        next: Block::default(),
     };
+    reader.written.blocks.push(Block::default());
     if let Ok(module) = parse_module(text) {
         let body = &module.syntax().body;
-        reader.enter(Block::Function, |bound| bound.visit_body(body));
+        reader.enter(Scoped::Function, |bound| bound.visit_body(body));
         reader.visit_body(body);
     }
     reader.written
@@ -41,29 +46,33 @@ pub(crate) fn read(text: &str, closed: &HashSet<Start>) -> Written {
 
 struct Reader<'t> {
     lines: Lines<'t>,
-    closed: &'t HashSet<Start>,
+    closed: &'t HashMap<Start, Start>,
     written: Written,
     scopes: Vec<Scope>,
     /// The expressions that are read already.
     known: HashMap<TextRange, Id>,
+    /// The block that is being read.
+    block: usize,
+    /// What the statement around tells about its blocks.
+    next: Block,
 }
 
 /// What has names of its own.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Block {
+enum Scoped {
     Class,
     Comprehension,
     Function,
 }
 
 struct Scope {
-    block: Block,
+    kind: Scoped,
     names: HashMap<String, Name>,
 }
 
 impl Reader<'_> {
     /// Opens a scope with the names that `bind` finds.
-    fn enter(&mut self, block: Block, bind: impl FnOnce(&mut Bound)) {
+    fn enter(&mut self, kind: Scoped, bind: impl FnOnce(&mut Bound)) {
         let mut bound = Bound::default();
         bind(&mut bound);
         let mut names = HashMap::new();
@@ -77,20 +86,20 @@ impl Reader<'_> {
                 ..Variable::default()
             });
         }
-        self.scopes.push(Scope { block, names });
+        self.scopes.push(Scope { kind, names });
     }
 
     /// The variable behind a name. Functions do not see the names of the class around them.
     fn find(&self, name: &str) -> Option<Name> {
         let mut is_inside = false;
         for scope in self.scopes.iter().rev() {
-            if scope.block == Block::Class && is_inside {
+            if scope.kind == Scoped::Class && is_inside {
                 continue;
             }
             if let Some(found) = scope.names.get(name) {
                 return Some(*found);
             }
-            is_inside |= scope.block == Block::Function;
+            is_inside |= scope.kind == Scoped::Function;
         }
         None
     }
@@ -107,7 +116,8 @@ impl Reader<'_> {
     /// Adds a value that has no place of its own.
     fn add(&mut self, at: &Expr, kind: Kind) -> Id {
         let span = self.lines.span(at);
-        self.written.nodes.push(Node { span, kind });
+        let block = self.block;
+        self.written.nodes.push(Node { span, block, kind });
         self.written.nodes.len() - 1
     }
 
@@ -179,7 +189,28 @@ impl Reader<'_> {
         }
     }
 
+    /// `dict(base, name=1)` as `{**base, "name": 1}`.
+    fn dict_kind(&mut self, call: &ExprCall) -> Kind {
+        let bases = call.arguments.args.iter();
+        let mut items: Vec<_> = bases.map(|base| (None, self.value(base))).collect();
+        for one in &call.arguments.keywords {
+            let key = one.arg.as_ref().map(|name| {
+                let key = Kind::Literal(Value::Str(name.as_str().into()));
+                self.add(&one.value, key)
+            });
+            items.push((key, self.value(&one.value)));
+        }
+        Kind::Dict(items)
+    }
+
     fn call_kind(&mut self, call: &ExprCall) -> Kind {
+        if is_dict_call(call) && self.find("dict").is_none() {
+            return self.dict_kind(call);
+        }
+        if let Some(owner) = copied(call) {
+            // `+` makes a new list too.
+            return Kind::Joined(Joint::Add, vec![self.value(owner)]);
+        }
         let (name, is_command) = match &*call.func {
             Expr::Name(_) => (self.real_name(&call.func), false),
             Expr::Attribute(method) => {
@@ -208,7 +239,7 @@ impl Reader<'_> {
     }
 
     fn enter_loops(&mut self, loops: &[Comprehension]) {
-        self.enter(Block::Comprehension, |bound| {
+        self.enter(Scoped::Comprehension, |bound| {
             for one in loops {
                 bound.is_open = true;
                 bound.visit_expr(&one.target);
@@ -219,7 +250,7 @@ impl Reader<'_> {
     fn enter_function(&mut self, parameters: Option<&Parameters>, body: &[Stmt]) {
         let names = parameters.into_iter().flat_map(Parameters::iter);
         let names: Vec<_> = names.map(|one| one.name().to_string()).collect();
-        self.enter(Block::Function, |bound| {
+        self.enter(Scoped::Function, |bound| {
             let given = names.iter().map(|name| (name.clone(), None));
             bound.names.extend(given);
             bound.visit_body(body);
@@ -236,7 +267,10 @@ impl Reader<'_> {
 
     /// Remembers what a statement gives to variables.
     fn take(&mut self, statement: &Stmt) {
-        let line = self.lines.line(statement.start());
+        let line = At {
+            line: self.lines.line(statement.start()),
+            block: self.block,
+        };
         match statement {
             Stmt::Assign(assign) => {
                 let value = self.value(&assign.value);
@@ -254,6 +288,7 @@ impl Reader<'_> {
             Stmt::AugAssign(assign) => {
                 self.write_key(&assign.target);
                 let value = self.value(&assign.value);
+                self.add_inner(line, &assign.target, value);
                 if let Some(variable) = self.variable(&assign.target) {
                     variable.added.push((line, value));
                 }
@@ -268,7 +303,7 @@ impl Reader<'_> {
                     self.change(line, call);
                 }
             }
-            Stmt::For(each) => self.go_over(&each.target, &each.iter),
+            Stmt::For(each) => self.go_over(line, &each.target, &each.iter),
             Stmt::With(with) => {
                 let targets = with.items.iter();
                 for target in targets.filter_map(|item| item.optional_vars.as_deref()) {
@@ -279,16 +314,16 @@ impl Reader<'_> {
         }
     }
 
-    fn assign(&mut self, line: usize, target: &Expr, value: Id) {
+    fn assign(&mut self, line: At, target: &Expr, value: Id) {
         self.write_key(target);
         match target {
             Expr::Tuple(_) | Expr::List(_) => self.forget(target),
             Expr::Name(name) => {
                 let place = self.lines.place(name.range.start());
-                let is_closed = self.closed.contains(&place);
+                let closed_until = self.closed.get(&place).copied();
                 if let Some(variable) = self.variable(target) {
                     variable.assigned.push((line, value));
-                    variable.is_closed = is_closed;
+                    variable.closed_until = closed_until;
                 }
             }
             Expr::Attribute(part) => {
@@ -307,7 +342,7 @@ impl Reader<'_> {
     }
 
     /// Reads `values.update({…})`, `values.setdefault("name", …)` and `domain.append(…)`.
-    fn change(&mut self, line: usize, call: &ExprCall) {
+    fn change(&mut self, line: At, call: &ExprCall) {
         let Expr::Attribute(method) = &*call.func else {
             return;
         };
@@ -324,16 +359,24 @@ impl Reader<'_> {
             ("update", _) => {
                 self.write_keys(owner, call);
                 items = self.updated(line, call);
+                if let [dict] = given {
+                    let dict = self.value(dict);
+                    if let Some(variable) = self.variable(owner) {
+                        variable.merged.push((line, dict));
+                    }
+                }
             }
             ("append", [item]) => {
                 let items = vec![self.value(item)];
                 let value = self.add(item, Kind::List(items));
+                self.add_inner(line, owner, value);
                 if let Some(variable) = self.variable(owner) {
                     variable.added.push((line, value));
                 }
             }
             ("extend", [value]) => {
                 let value = self.value(value);
+                self.add_inner(line, owner, value);
                 if let Some(variable) = self.variable(owner) {
                     variable.added.push((line, value));
                 }
@@ -345,16 +388,21 @@ impl Reader<'_> {
         }
     }
 
-    /// The items that a call of `update` puts into a dict.
-    fn updated(&mut self, line: usize, call: &ExprCall) -> Vec<(usize, Id, Id)> {
-        let mut found = Vec::new();
-        for dict in call.arguments.args.iter().filter_map(Expr::as_dict_expr) {
-            for item in &dict.items {
-                if let Some(key) = &item.key {
-                    found.push((line, self.value(key), self.value(&item.value)));
-                }
+    /// Remembers what goes into `values["line_ids"]`.
+    fn add_inner(&mut self, at: At, target: &Expr, value: Id) {
+        if let Expr::Subscript(item) = target
+            && item.value.is_name_expr()
+        {
+            let key = self.value(&item.slice);
+            if let Some(variable) = self.variable(&item.value) {
+                variable.inner.push((at, key, value));
             }
         }
+    }
+
+    /// The items that the keywords of `update` put into a dict.
+    fn updated(&mut self, line: At, call: &ExprCall) -> Vec<(At, Id, Id)> {
+        let mut found = Vec::new();
         for keyword in &call.arguments.keywords {
             if let Some(name) = &keyword.arg {
                 let key = Kind::Literal(Value::Str(name.as_str().into()));
@@ -404,8 +452,12 @@ impl Reader<'_> {
         }
     }
 
-    fn go_over(&mut self, target: &Expr, over: &Expr) {
+    fn go_over(&mut self, at: At, target: &Expr, over: &Expr) {
+        let is_new = self
+            .variable(target)
+            .is_some_and(|one| one.assigned.is_empty() && !one.is_given && !one.is_unclear);
         self.forget(target);
+        let rows = self.value(over);
         let over = self.name_of(over);
         let Some(name) = self.name_of(target) else {
             return;
@@ -413,6 +465,7 @@ impl Reader<'_> {
         let Some(variable) = self.written.variables.get_mut(name) else {
             return;
         };
+        variable.over = is_new.then_some((at, rows));
         if variable.is_given {
             variable.is_given = false;
         } else if let Some(over) = over {
@@ -425,11 +478,11 @@ impl Reader<'_> {
 
     fn remove(&mut self, owner: &Expr, key: Option<&str>) {
         if let Some(variable) = self.variable(owner) {
-            match key {
-                Some(key) => {
-                    variable.removed.insert(key.to_owned());
-                }
-                None => variable.is_unclear = true,
+            if let Some(key) = key {
+                variable.removed.insert(key.to_owned());
+            } else {
+                variable.is_unclear = true;
+                variable.is_emptied = true;
             }
         }
     }
@@ -479,16 +532,45 @@ impl<'a> Visitor<'a> for Reader<'_> {
                 }
                 self.visit_parameters(&function.parameters);
                 self.enter_function(Some(&function.parameters), &function.body);
-                self.visit_body(&function.body);
+                self.visit_own(&function.body);
                 self.scopes.pop();
             }
             Stmt::ClassDef(class) => {
-                self.enter(Block::Class, |bound| bound.visit_body(&class.body));
-                self.visit_body(&class.body);
+                self.enter(Scoped::Class, |bound| bound.visit_body(&class.body));
+                self.visit_own(&class.body);
                 self.scopes.pop();
             }
-            _ => visitor::walk_stmt(self, statement),
+            _ => {
+                let line = self.lines.line(statement.start());
+                let is_choice = matches!(statement, Stmt::If(_) | Stmt::Match(_));
+                let next = Block {
+                    choice: is_choice.then_some(line),
+                    is_loop: matches!(statement, Stmt::For(_) | Stmt::While(_)),
+                    ..Block::default()
+                };
+                let outer = mem::replace(&mut self.next, next);
+                visitor::walk_stmt(self, statement);
+                self.next = outer;
+            }
         }
+    }
+
+    fn visit_body(&mut self, body: &'a [Stmt]) {
+        let end = match body.last() {
+            Some(Stmt::Return(_) | Stmt::Raise(_)) => End::Function,
+            Some(Stmt::Continue(_) | Stmt::Break(_)) => End::Loop,
+            _ => End::Open,
+        };
+        let outer = self.block;
+        self.block = self.written.blocks.len();
+        self.written.blocks.push(Block {
+            parent: Some(outer),
+            end,
+            choice: self.next.choice,
+            is_loop: self.next.is_loop,
+        });
+        visitor::walk_body(self, body);
+        self.block = outer;
     }
 
     fn visit_expr(&mut self, expression: &'a Expr) {
@@ -516,6 +598,13 @@ impl<'a> Visitor<'a> for Reader<'_> {
 }
 
 impl Reader<'_> {
+    /// Reads the body of a function or a class.
+    fn visit_own(&mut self, body: &[Stmt]) {
+        let outer = mem::take(&mut self.next);
+        self.visit_body(body);
+        self.next = outer;
+    }
+
     fn read(&mut self, expression: &Expr) {
         match expression {
             Expr::Name(name) => {
@@ -634,14 +723,14 @@ fn literal(expression: &Expr) -> Option<Value> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
+    use std::collections::HashMap;
 
     use super::read;
     use crate::written::{Kind, Written};
 
     /// The texts among the parts of what a call of `search` gets first.
     fn searched(text: &str) -> Vec<String> {
-        let written = read(text, &HashSet::new());
+        let written = read(text, &HashMap::new());
         let line = text
             .lines()
             .position(|line| line.contains("search("))
@@ -653,7 +742,7 @@ mod tests {
             (*first == line && *start == column).then_some((*id)?)
         };
         let id = written.places.iter().find_map(at).unwrap();
-        let parts = written.parts(id, line).into_iter();
+        let parts = written.parts(id, written.moment(id)).into_iter();
         parts.flat_map(|(part, _)| texts(&written, part)).collect()
     }
 
@@ -713,13 +802,162 @@ def f(self, flag):
         domain = ['b']
     self.search(domain)
 ";
-        assert_eq!(searched(text), [""; 0]);
+        assert_eq!(searched(text), ["a", "b"]);
+    }
+
+    /// The keys that a call of `create` gets, with `?` after those of an unknown dict.
+    fn created(body: &str) -> Vec<String> {
+        let mut text = "def f(self, given, flag):".to_owned();
+        for line in body.trim_start_matches('\n').lines() {
+            text.push_str("\n    ");
+            text.push_str(line);
+        }
+        let written = read(&text, &HashMap::new());
+        let line = text
+            .lines()
+            .position(|line| line.contains("create("))
+            .unwrap();
+        let column = text.lines().nth(line).unwrap().find("create(").unwrap() + 7;
+        let mut at = written.places.iter();
+        let found = at.find(|(span, _)| span.0 == line + 1 && span.1 == column);
+        let id = found.unwrap().1.unwrap();
+        let entries = written.entries(id, written.moment(id)).into_iter();
+        let sign = |is_own| if is_own { "" } else { "?" };
+        let names = entries.map(|one| {
+            let name = written.text(one.key).unwrap_or_default();
+            format!("{name}{}", sign(one.is_own))
+        });
+        let mut names: Vec<_> = names.collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn branches_give_all_their_keys() {
+        let text = "
+if flag:
+    v = {'a': 1}
+    v['b'] = 1
+else:
+    v = {'c': 1}
+v['d'] = 1
+self.create(v)";
+        assert_eq!(created(text), ["a", "b", "c", "d"]);
+        let text = "
+v = {'a': 1}
+if flag:
+    v = {'b': 1}
+v = {'c': 1}
+self.create(v)";
+        assert_eq!(created(text), ["c"]);
+        let text = "
+v = {'a': 1}
+if flag:
+    v = {'b': 1}
+    v['c'] = 1
+    return v
+self.create(v)";
+        assert_eq!(created(text), ["a"]);
+        let text = "
+v = {'a': 1}
+if flag:
+    v['b'] = 1
+else:
+    self.create(v)";
+        assert_eq!(created(text), ["a"]);
+    }
+
+    #[test]
+    fn copies_and_other_names_are_followed() {
+        assert_eq!(
+            created("self.create(dict(given, a=1, **{'b': 1}))"),
+            ["a", "b"]
+        );
+        let text = "
+base = {'a': 1, 'b': 1}
+v = {**base, 'b': 2}
+base['c'] = 1
+self.create(v.copy())";
+        assert_eq!(created(text), ["a", "b"]);
+        let text = "
+v = {'a': 1}
+rows = [v]
+rows.append(v)
+v['b'] = 1
+v.update({'c': 1}, d=1)
+self.create(rows)";
+        assert_eq!(created(text), ["a", "b", "c", "d"]);
+        let text = "
+v = {'a': 1}
+rows = []
+rows.append(v)
+v = {'b': 1}
+v['c'] = 1
+self.create(rows)";
+        assert_eq!(created(text), ["a"]);
+    }
+
+    #[test]
+    fn loops_go_over_known_rows() {
+        let text = "
+rows = [{'a': 1, 'x': 1}]
+for v in rows:
+    v['b'] = 1
+    v.pop('x')
+self.create(rows)";
+        assert_eq!(created(text), ["a", "b"]);
+        let text = "
+rows = [{'a': 1}]
+for v in rows:
+    v['b'] = 1
+    self.create(v)";
+        assert_eq!(created(text), ["a", "b"]);
+        let text = "
+for v in given:
+    v['b'] = 1
+    self.create(v)";
+        assert_eq!(created(text), ["b?"]);
+        let text = "
+rows = []
+for one in given:
+    if one:
+        rows.append({'a': 1})
+        continue
+    rows.append({'b': 1})
+self.create(rows)";
+        assert_eq!(created(text), ["a", "b"]);
+    }
+
+    #[test]
+    fn what_the_function_gets_stays_unknown() {
+        assert_eq!(created("given['a'] = 1\nself.create(given)"), ["a?"]);
+        let text = "
+if flag:
+    given = {'a': 1}
+given['b'] = 1
+self.create(given)";
+        assert_eq!(created(text), ["a", "b?"]);
+        let text = "
+v = {'a': 1}
+v.clear()
+self.create(v)";
+        assert_eq!(created(text), [""; 0]);
+    }
+
+    #[test]
+    fn lists_in_a_dict_get_more() {
+        let text = "
+v = {'lines': []}
+v['lines'].append(1)
+v['lines'] += [1]
+self.create(v)";
+        assert_eq!(created(text), ["lines", "lines", "lines"]);
     }
 
     #[test]
     fn values_kept_under_a_key_are_found() {
         let text = "values = {'a': 1}\nvalues['a'] = 2\nvalues['b'] = 3\n";
-        let written = read(text, &HashSet::from([(1, 0)]));
+        let written = read(text, &HashMap::from([((1, 0), (99, 0))]));
         assert_eq!(written.kept((1, 0), "a"), [(1, 15, 1, 16), (2, 14, 2, 15)]);
     }
 }

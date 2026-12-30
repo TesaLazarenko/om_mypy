@@ -67,10 +67,22 @@ calls such a method still gets their own records.
 
 **Domains and values.** Names are checked in dicts, lists and domains written in a call or an assignment, also in
 `Command.create({…})`, `[… for … in …]` and in the parts of a sum. When a call gets a local variable, the plugin takes
-what was written into it before: the value of the only assignment, what `+=`, `values["name"] = …`, `update`,
-`setdefault`, `append` and `extend` add. In `create` and `write` themselves the values that the method puts into `vals`
-before `super()` are checked too; unknown keys are allowed there, because another module may take them out. A message
-shows the line where the name is written.
+what the variable may hold at that place:
+
+- what it was assigned, also in different branches of an `if`; an assignment that surely ran later replaces the ones
+  before it, and a branch that ends with `return` or `raise` does not count after it;
+- what `+=`, `values["name"] = …`, `update`, `setdefault`, `append`, `extend` and `values["line_ids"].append(…)` add;
+- the keys of the base in `dict(base, name="x")`, `{**base, "name": "x"}` and `base.copy()`;
+- changes of a dict after `rows.append(values)` and in the loop `for values in rows`: it is the same dict.
+
+Values that a method puts into the `vals` it gets are checked too, but unknown keys are allowed there, because another
+module may take them out. A message shows the line where the name is written.
+
+**Types of values.** After `vals = {"name": "x"}` mypy would take all values for texts. `src/passed.rs` finds the dicts and
+lists of a method that reach `create`, `write`, `new`, `copy` or `copy_data`; mypy reads them as `dict[Any, Any]`, and the
+plugin checks the type of each value against its field. `vals["name"]` read back has the type of what was written until
+the dict is passed on; after that other code may have changed it, so it is `Any`. Variables with annotations stay as
+written.
 
 **Extra keys.** A key that `create`, `write`, `copy` or `new` of the model takes out with `pop("…")` need not be a field.
 
@@ -181,7 +193,9 @@ all functions and decorators (`http.route`, `ormcache`, `users`) as annotated wi
 | values that change their type without `allow_redefinition`: `total = ""`, then `total = 5` | mypy decides that; this option or an annotation helps |
 | types of single keys in `defaultdict(lambda: {"lines": records})` | mypy gives all values of a dict one type |
 | a number that is a text in a variable for a field with numbers: `{"sequence": str(i)}` | Odoo converts it, but the plugin sees only `str` and reports it |
-| names in a variable that is assigned several times or whose keys are removed through a variable | only running code shows what it holds in the call |
+| names in a variable whose keys are removed through a variable, and keys made at run time | only running code shows what it holds in the call |
+| a dict that another method returns or the caller passes | other modules may change them; what the method itself adds is checked |
+| different types in a dict that a function outside of classes passes to `create` | mypy asks plugins nothing about such functions; an annotation helps |
 | values of a list that holds different things, and of such a dict when it changes later | they share only the type `object`, with which nothing can be done, so the plugin reads them as `Any` |
 | the global `env` in scripts for `odoo shell` | the file does not define it; `# type: ignore` helps |
 | a check on modules of Enterprise | their code is closed; the rules are the same, but the plugin has not been run on it |

@@ -10,6 +10,7 @@ use ruff_python_ast::{BoolOp, Expr, Stmt, StmtFunctionDef, UnaryOp};
 use ruff_text_size::{Ranged, TextRange};
 
 use crate::lines::{Lines, Span};
+use crate::passed::{passed, shape};
 
 /// An assignment that mypy has to read in another way.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -18,7 +19,8 @@ pub(crate) struct Opened {
     /// Whether the variable may hold anything: `domain = [("name", "=", "x")]` may get
     /// `("id", "=", 1)` later.
     pub(crate) is_open: bool,
-    /// Parts of the value that stand for another type: `any`, `false` or `dict`.
+    /// Parts of the value that stand for another type: `any`, `false`, `dict`, `list`
+    /// or `rows`.
     pub(crate) parts: Vec<(Span, &'static str)>,
 }
 
@@ -43,6 +45,7 @@ pub(crate) fn opened(function: &StmtFunctionDef, lines: &Lines<'_>) -> Vec<Opene
     let given: Vec<_> = all.iter().flat_map(|one| given(one)).collect();
     found.keep_false(&all, &given);
     found.open_empty(&all, &given);
+    found.open_passed(function, &given);
     found.finish()
 }
 
@@ -150,6 +153,26 @@ impl Found<'_, '_> {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Values of records are of different types, while mypy takes the first ones for the type of
+    /// all: `values = {"name": "x"}` could not get `values["price"] = 1`.
+    fn open_passed(&mut self, function: &StmtFunctionDef, given: &[Given<'_>]) {
+        let passed = passed(function);
+        let declared = names(given, |one| one.is_declared);
+        for one in given.iter().filter(|one| !declared.contains(one.name)) {
+            let Some(value) = one.value else {
+                continue;
+            };
+            let kind = shape(value);
+            if passed.values.contains(one.name)
+                && let Some(kind) = kind
+            {
+                self.add(one.statement, value, kind);
+            } else if passed.commands.contains(one.name) && kind == Some("rows") {
+                self.add(one.statement, value, "list");
+            }
         }
     }
 

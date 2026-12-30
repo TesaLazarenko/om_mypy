@@ -2,6 +2,13 @@
 
 [Українська](CHANGELOG.md) | **English**
 
+## Next
+
+- A dict or a list of dicts that a method passes to `create`, `write`, `new` or `copy` may hold values of different types:
+  mypy no longer objects to `vals["price"] = 1` after `vals = {"name": "x"}`, and each value is checked against its field.
+- The plugin follows such dicts through several assignments, `dict(…)`, `{**base}`, `.copy()`, `rows.append(vals)`, loops
+  over rows and `vals["line_ids"].append(…)`; domains in variables through several assignments.
+
 ## 0.1.0
 
 The first release.

@@ -3,6 +3,7 @@
 
 //! What methods of records get: values, domains, orders and names of fields.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use om_struct::{Value, View};
@@ -14,7 +15,7 @@ use crate::field::FieldType;
 use crate::lines::Span;
 use crate::orm;
 use crate::source::Source;
-use crate::written::{Id, Joint, Kind, Written};
+use crate::written::{Entry, Id, Joint, Kind, Moment, Written};
 
 /// Operators that compare a field with one value or with a list of them.
 const LISTS: [&str; 4] = ["=", "!=", "in", "not in"];
@@ -48,6 +49,8 @@ pub(crate) struct Call<'c> {
     pub(crate) source: Arc<Source>,
     pub(crate) written: Arc<Written>,
     pub(crate) found: Checked,
+    /// The lists of commands that are checked already: a list may hold itself.
+    pub(crate) met: HashSet<(String, Id, Moment)>,
 }
 
 impl Call<'_> {
@@ -66,9 +69,7 @@ impl Call<'_> {
         let first = nth(0);
         if orm::VALUES.contains(&method) {
             for id in &first {
-                let line = self.line(*id);
-                self.values(model, *id, line);
-                self.given_values(model, *id, line);
+                self.values(model, *id, written.moment(*id));
             }
         }
         if let (Some(wanted), Some(id)) = (orm::record_wanted(method), first.first()) {
@@ -87,7 +88,7 @@ impl Call<'_> {
         }
         if is_grouping || orm::DOMAINS.contains(&method) {
             for id in &first {
-                self.domain(model, method, *id, self.line(*id));
+                self.domain(model, method, *id, written.moment(*id));
             }
         }
         let orders = match method {
@@ -109,77 +110,47 @@ impl Call<'_> {
         }
     }
 
-    fn line(&self, id: Id) -> usize {
-        self.written.node(id).span.0
-    }
-
     fn fail(&mut self, code: &'static str, message: String, id: Id) {
         let place = self.written.node(id).span;
         self.found.findings.push((code, message, place));
     }
 
     /// Checks the names and the values in `{"name": value}` and in lists of such dicts, as they
-    /// are at a line.
-    pub(crate) fn values(&mut self, model: &str, id: Id, line: usize) {
-        let written = Arc::clone(&self.written);
-        let removed = written.variable(id).map(|one| &one.removed);
-        let is_kept = |key: Id| {
-            let name = written.text(key);
-            name.is_some_and(|name| removed.is_none_or(|all| !all.contains(name)))
-        };
-        for (key, value) in written.items(id, line) {
-            if is_kept(key) {
-                self.item(model, key, value);
-            }
-        }
-        for (part, seen) in written.parts(id, line) {
-            match &written.node(part).kind {
-                Kind::List(items) => {
-                    for item in items {
-                        self.values(model, *item, seen);
-                    }
-                }
-                Kind::Made(item) => self.values(model, *item, seen),
-                Kind::Dict(items) => {
-                    let named = items
-                        .iter()
-                        .filter_map(|(key, value)| Some(((*key)?, *value)));
-                    for (key, value) in named.filter(|(key, _)| is_kept(*key)) {
-                        self.item(model, key, value);
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-
-    /// Checks what the function itself puts into a dict that it gets.
-    fn given_values(&mut self, model: &str, id: Id, line: usize) {
-        let written = Arc::clone(&self.written);
-        for (key, value) in written.given_items(id, line) {
-            let name = written.text(key);
-            let field = name.and_then(|name| self.core.field(self.module, model, name));
-            if field.is_some() {
-                self.item(model, key, value);
-            }
+    /// are at a moment.
+    pub(crate) fn values(&mut self, model: &str, id: Id, when: Moment) {
+        for entry in self.written.entries(id, when) {
+            self.item(model, entry, when);
         }
     }
 
     /// Checks one key of values and what is under it.
-    fn item(&mut self, model: &str, key: Id, value: Id) {
+    fn item(&mut self, model: &str, entry: Entry, when: Moment) {
         let written = Arc::clone(&self.written);
-        let Some(name) = written.text(key) else {
+        let Some(name) = written.text(entry.key) else {
             return;
         };
+        let when = when.or(written.moment(entry.value));
         if let Some(field) = self.core.field(self.module, model, name) {
-            self.field_value(model, (name, field), value);
-        } else if let Some(error) = self.core.field_error(self.module, model, name, self.path) {
-            self.fail("odoo-field", error, key);
+            if entry.is_added {
+                self.related(&field, entry.value, when);
+            } else {
+                self.field_value(model, (name, field), entry.value, when);
+            }
+        } else if entry.is_own
+            && let Some(error) = self.core.field_error(self.module, model, name, self.path)
+        {
+            self.fail("odoo-field", error, entry.key);
         }
     }
 
     /// Checks a value for a field.
-    pub(crate) fn field_value(&mut self, model: &str, field: (&str, FieldType), value: Id) {
+    pub(crate) fn field_value(
+        &mut self,
+        model: &str,
+        field: (&str, FieldType),
+        value: Id,
+        when: Moment,
+    ) {
         let (name, field) = field;
         let written = Arc::clone(&self.written);
         if let (Some(keys), Some(key)) = (&field.keys, written.text(value))
@@ -187,7 +158,7 @@ impl Call<'_> {
         {
             self.fail("odoo-value", error, value);
         }
-        self.related(&field, value);
+        self.related(&field, value, when);
         if !takes(&field, &written.node(value).kind) {
             let place = written.node(value).span;
             let question = (place, model.to_owned(), name.to_owned(), field);
@@ -196,21 +167,24 @@ impl Call<'_> {
     }
 
     /// Checks the commands or the ids for a field with records.
-    pub(crate) fn related(&mut self, field: &FieldType, value: Id) {
+    pub(crate) fn related(&mut self, field: &FieldType, value: Id, when: Moment) {
         let Some(comodel) = &field.comodel else {
             return;
         };
         if matches!(field.kind.as_str(), "one2many" | "many2many") {
-            self.commands(comodel, value, self.line(value));
+            self.commands(comodel, value, when);
         } else {
             self.ids(comodel, value, "odoo-value");
         }
     }
 
     /// Checks the values inside of `(0, 0, {…})` and `Command.create({…})`.
-    fn commands(&mut self, model: &str, id: Id, line: usize) {
+    fn commands(&mut self, model: &str, id: Id, when: Moment) {
+        if !self.met.insert((model.to_owned(), id, when)) {
+            return;
+        }
         let written = Arc::clone(&self.written);
-        for (part, seen) in written.parts(id, line) {
+        for (part, seen) in written.parts(id, when) {
             match &written.node(part).kind {
                 Kind::List(items) | Kind::Tuple(items) => {
                     for item in items {
@@ -224,10 +198,10 @@ impl Call<'_> {
     }
 
     /// Checks one command, or all that `*commands` puts into the list.
-    fn command(&mut self, model: &str, id: Id, line: usize) {
+    fn command(&mut self, model: &str, id: Id, when: Moment) {
         let written = Arc::clone(&self.written);
         let (given, values) = match &written.node(id).kind {
-            Kind::Star(all) => return self.commands(model, *all, line),
+            Kind::Star(all) => return self.commands(model, *all, when.copied()),
             Kind::Tuple(parts) => {
                 let values = parts.get(2).filter(|_| parts.len() == 3);
                 (parts.get(1..).unwrap_or_default(), values)
@@ -239,7 +213,7 @@ impl Call<'_> {
             self.ids(model, *one, "odoo-value");
         }
         if let Some(values) = values {
-            self.values(model, *values, line);
+            self.values(model, *values, when);
         }
     }
 
@@ -341,9 +315,9 @@ impl Call<'_> {
     }
 
     /// Checks the terms of a domain as they are at a line.
-    fn domain(&mut self, model: &str, method: &str, id: Id, line: usize) {
+    fn domain(&mut self, model: &str, method: &str, id: Id, when: Moment) {
         let written = Arc::clone(&self.written);
-        for (part, seen) in written.parts(id, line) {
+        for (part, seen) in written.parts(id, when) {
             let node = &written.node(part).kind;
             match node {
                 Kind::List(items) | Kind::Tuple(items) => {
@@ -375,10 +349,10 @@ impl Call<'_> {
     }
 
     /// Checks one item of a domain: a term, or all that `*domain` puts there.
-    fn term(&mut self, model: &str, method: &str, id: Id, line: usize) {
+    fn term(&mut self, model: &str, method: &str, id: Id, when: Moment) {
         let written = Arc::clone(&self.written);
         match &written.node(id).kind {
-            Kind::Star(domain) => self.domain(model, method, *domain, line),
+            Kind::Star(domain) => self.domain(model, method, *domain, when.copied()),
             Kind::List(parts) | Kind::Tuple(parts) => {
                 let term = parts.iter().map(|part| written.value(*part)).collect();
                 self.checked_term(model, method, (id, parts), term);

@@ -28,6 +28,7 @@ from mypy.nodes import (
     Decorator,
     Expression,
     FuncDef,
+    GeneratorExpr,
     ImportFrom,
     ListExpr,
     Lvalue,
@@ -353,10 +354,13 @@ def open_assigned(types: Types, api: SemanticAnalyzer, cls: ClassDef) -> None:
     found = types.core.opened(api.errors.file, cls.name, cls.end_line or 0)
     if not found:
         return
+    values = api.named_type("builtins.dict", [any_type(), any_type()])
     kinds = {
         "any": any_type(),
-        "dict": api.named_type("builtins.dict", [any_type(), any_type()]),
+        "dict": values,
         "false": LiteralType(False, api.named_type("builtins.bool")),
+        "list": api.named_type("builtins.list", [any_type()]),
+        "rows": api.named_type("builtins.list", [values]),
     }
     opened = {span: (is_open, dict(parts)) for span, is_open, parts in found}
     for assignment in (one for function in functions(cls) for one in _assignments(function.body)):
@@ -370,8 +374,20 @@ def open_assigned(types: Types, api: SemanticAnalyzer, cls: ClassDef) -> None:
 def _cast(kinds: dict[Span, ProperType], node: Node) -> Node:
     """The expression as one of another type."""
     kind = kinds.get(span_of(node))
-    if kind is None or not isinstance(node, Expression) or isinstance(node, CastExpr):
+    # A list comprehension stands at the same place as the generator in it.
+    if (
+        kind is None
+        or not isinstance(node, Expression)
+        or isinstance(node, (CastExpr, GeneratorExpr))
+    ):
         return node
+    if isinstance(kind, Instance):
+        # Strict mode reports a cast to the type that the expression has already.
+        node = _cast_to(node, any_type())
+    return _cast_to(node, kind)
+
+
+def _cast_to(node: Expression, kind: ProperType) -> CastExpr:
     cast = CastExpr(node, kind)
     cast.set_line(node)
     return cast

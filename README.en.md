@@ -209,8 +209,9 @@ An empty field reads as `False` in Odoo, so an optional text field has the type 
   XML and CSV files that the manifest lists.
 - **Python in XML**: the code of server actions and the expressions `t-if`, `t-out` in templates are not checked.
 - **Fields from the database** and Odoo Studio (`x_…`) are unknown: the code does not have them.
-- **A dict in a variable.** After `vals = {"name": "x"}` mypy takes all values for texts and objects to
-  `vals["price"] = 1`. The annotation `vals: dict[str, Any] = {…}` helps.
+- **A dict that does not go into a record.** When a method passes `vals` to `create`, `write`, `new` or `copy`, each key is
+  checked against its field. For other dicts and in functions outside of classes mypy takes all values for texts after
+  `vals = {"name": "x"}` and objects to `vals["price"] = 1`. The annotation `vals: dict[str, Any] = {…}` helps.
 - **Unavailable modules.** If Odoo cannot load a module (a dependency is missing, `installable: False`, another version),
   the command says so and checks it in part. When a dependency is missing, the plugin says nothing about the names that
   it could give: XML ids, fields, keys of a `Selection`, methods of `super()`.
