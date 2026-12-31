@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Checks every push to main and every pull request on the sources of Odoo 17.0 … 20.0, unless only
-# documents change.
+# documents change. A commit `Release v…` is pushed with its tag, and the workflow Release checks it.
 name: CI
 
 on:
@@ -21,10 +21,12 @@ concurrency:
 
 jobs:
   check:
+    if: ${{ !startsWith(github.event.head_commit.message, 'Release v') }}
     uses: ./.github/workflows/check.yml
 
   test:
     name: tests, Python ${{ matrix.python }}
+    if: ${{ !startsWith(github.event.head_commit.message, 'Release v') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
