@@ -2,7 +2,7 @@
 
 [Українська](CHANGELOG.md) | **English**
 
-## Next
+## 0.2.1
 
 - When a module does not import its own files with models and another module does, the types of the fields of such models no
   longer become `Any` depending on who else imports these files, and no old messages stay after a change.

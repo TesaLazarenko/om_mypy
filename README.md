@@ -27,7 +27,7 @@ uv pip install -r https://github.com/TesaLazarenko/om_mypy/releases/latest/downl
 ```
 
 Обидві команди самі беруть готовий пакет для вашої системи (x86-64 чи ARM) разом із mypy, і вони ж оновлюють плагін.
-Певну версію дає адреса з її тегом: `…/releases/download/v0.2.0/install.txt`.
+Певну версію дає адреса з її тегом: `…/releases/download/v0.2.1/install.txt`.
 
 Якщо ваш проєкт ведеться через `uv` і має в `pyproject.toml` розділ `[project]`, додайте плагін до його залежностей:
 

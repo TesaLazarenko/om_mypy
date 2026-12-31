@@ -28,7 +28,7 @@ uv pip install -r https://github.com/TesaLazarenko/om_mypy/releases/latest/downl
 ```
 
 Both take the ready package for your system (x86-64 or ARM) together with mypy, and the same commands update the plugin.
-The address with a tag gives one version: `…/releases/download/v0.2.0/install.txt`.
+The address with a tag gives one version: `…/releases/download/v0.2.1/install.txt`.
 
 If `uv` manages your project and its `pyproject.toml` has the section `[project]`, add the plugin to the dependencies:
 
