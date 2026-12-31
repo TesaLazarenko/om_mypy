@@ -223,6 +223,47 @@ def test_a_cache_of_another_build_of_the_plugin_is_dropped(project: Project) -> 
     assert second == check()
 
 
+def test_models_in_files_that_their_module_does_not_import(project: Project) -> None:
+    """Odoo loads the file for `shop_aside`, which `shop_top` does not depend on."""
+    model = """from odoo import fields, models
+
+
+class Thing(models.Model):
+    _name = "shop.thing"
+
+    size = fields.Integer()
+"""
+    user = "from odoo.addons.shop_lazy.models import thing\n"
+    top = """from odoo.api import Environment
+
+
+def look(env: Environment) -> None:
+    reveal_type(env["shop.thing"].size)
+"""
+    files = {
+        "shop_lazy/__manifest__.py": '{"name": "Lazy", "depends": ["base"]}',
+        "shop_lazy/__init__.py": "",
+        "shop_lazy/models/__init__.py": "",
+        "shop_lazy/models/thing.py": model,
+        "shop_user/__manifest__.py": '{"name": "User", "depends": ["shop_lazy"]}',
+        "shop_user/__init__.py": "from . import user\n",
+        "shop_user/user.py": user,
+        "shop_aside/__manifest__.py": '{"name": "Aside", "depends": ["shop_lazy"]}',
+        "shop_aside/__init__.py": user,
+        "shop_top/__manifest__.py": '{"name": "Top", "depends": ["shop_user"]}',
+        "shop_top/__init__.py": "from . import top\n",
+        "shop_top/top.py": top,
+    }
+    for name, text in files.items():
+        (project.root / name).parent.mkdir(parents=True, exist_ok=True)
+        (project.root / name).write_text(text, encoding="utf-8")
+    seen = 'top.py:5: note: Revealed type is "int"'
+    assert seen in project.check()
+    project.edit("shop_user/user.py", user, "")
+    assert project.check() == project.check("--", "--cache-dir=other")
+    assert seen in project.check()
+
+
 def test_a_cache_knows_names_in_files_for_browsers(project: Project) -> None:
     """Only this file of `shop_far` names the model."""
     tool = "shop_far/static/src/tool.py"

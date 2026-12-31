@@ -151,8 +151,9 @@ the plugin says nothing.
 
 ## The cache and the daemon
 
-Every file depends on the packages of the modules that its module depends on, and a fingerprint of the structure of the
-module is a part of the data of the cache. It includes what is known outside of the dependencies about the names in the
+Every file depends on the packages of the modules that its module depends on, and the package of a module depends on all
+its files with models, even if another module imports them and the package itself does not. A fingerprint of the structure
+of the module is a part of the data of the cache. It includes what is known outside of the dependencies about the names in the
 files of the module: which module has a model, which models that inherit an abstract one have such a name, and the models
 of the records that the files refer to with XML ids. When a dependency gets a field, mypy checks the files that see it
 even if they have not changed themselves.

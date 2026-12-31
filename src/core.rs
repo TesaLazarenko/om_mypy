@@ -1441,6 +1441,18 @@ impl Core {
             .collect()
     }
 
+    /// The files of a module with classes of models: Odoo may load them although the package of the
+    /// module does not import them.
+    fn model_files(&self, module: &str) -> BTreeSet<String> {
+        let snapshot = self.snapshot();
+        let classes = snapshot.module(module).into_iter();
+        let classes = classes.flat_map(|module| module.definitions());
+        classes
+            .filter_map(|class| class.qualified_name().rsplit_once('.'))
+            .map(|(file, _)| file.to_owned())
+            .collect()
+    }
+
     /// Changes when mypy has to look at the files of the module again.
     fn fingerprint(&self, module: &str) -> String {
         self.find_fingerprints();

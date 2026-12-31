@@ -65,9 +65,7 @@ What is still missing:
 
 - 0.1.0 is the first release, there has been no wide use yet;
 - ready packages are only for Linux, the plugin has not been tested on macOS;
-- the plugin has not been tried on modules of Enterprise and in PyCharm;
-- a known case of the cache: if a module does not import its own directory `models` while another module imports a file of
-  it, an old message may stay after a change. Removing `.mypy_cache` helps.
+- the plugin has not been tried on modules of Enterprise and in PyCharm.
 
 Conclusion: the plugin is ready for daily checks of your own modules. Make it a condition for merging only for new
 messages, or after the present ones have been looked through.

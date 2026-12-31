@@ -2,6 +2,11 @@
 
 [Українська](CHANGELOG.md) | **English**
 
+## Next
+
+- When a module does not import its own files with models and another module does, the types of the fields of such models no
+  longer become `Any` depending on who else imports these files, and no old messages stay after a change.
+
 ## 0.2.0
 
 - A dict or a list of dicts that a method passes to `create`, `write`, `new` or `copy` may hold values of different types:

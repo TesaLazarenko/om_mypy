@@ -150,10 +150,14 @@ class OdooPlugin(Plugin):
             classes.annotate(self.types, file)
         if self._has_moved_cache(file.fullname):
             return classes.import_moved_cache(file)
-        if module is None or not _uses_odoo(file):
+        package = f"odoo.addons.{module}"
+        if module is None or not (file.fullname == package or _uses_odoo(file)):
             return []
-        packages = [f"odoo.addons.{module}", *self.core.packages(module)]
-        return [(PRI_LOW, name, -1) for name in packages if name != file.fullname]
+        names = [package, *self.core.packages(module)]
+        if file.fullname == package:
+            # Whoever sees the module sees its models, also when no file imports them.
+            names += sorted(self.core.model_files(module))
+        return [(PRI_LOW, name, -1) for name in names if name != file.fullname]
 
     def get_additional_indirect_deps(self, file: MypyFile) -> set[str]:
         return self.types.used.get(file.fullname, set()) - {file.fullname}
