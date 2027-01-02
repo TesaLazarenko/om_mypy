@@ -2,10 +2,12 @@
 
 [Українська](CHANGELOG.md) | **English**
 
-## Next
+## 0.2.2
 
 - For Odoo 19.0 and newer the plugin reports `_sql_constraints`, which Odoo ignores, and `models.Constraint`, `models.Index`
   and `models.UniqueIndex` whose names do not start with `_`: with such a name the module cannot be imported.
+- There is a ready skill for AI agents: it tells the agent to check the module after every change. The README tells how to
+  install it.
 
 ## 0.2.1
 
