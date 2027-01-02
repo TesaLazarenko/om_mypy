@@ -2,6 +2,11 @@
 
 [Українська](CHANGELOG.md) | **English**
 
+## Next
+
+- For Odoo 19.0 and newer the plugin reports `_sql_constraints`, which Odoo ignores, and `models.Constraint`, `models.Index`
+  and `models.UniqueIndex` whose names do not start with `_`: with such a name the module cannot be imported.
+
 ## 0.2.1
 
 - When a module does not import its own files with models and another module does, the types of the fields of such models no

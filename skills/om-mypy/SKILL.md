@@ -75,7 +75,7 @@ It does not notice changes that are not about names and types, so look for them 
 
 - since Odoo 18 a list view is `<list>` instead of `<tree>`, and `view_mode` has `list`;
 - since Odoo 19 `_sql_constraints` does nothing: write `_code_unique = models.Constraint("unique(code)", "…")`. The name
-  must start with `_`, or the module cannot be imported.
+  must start with `_`, or the module cannot be imported. `om-mypy` 0.2.1 and older say nothing about both.
 
 ## What it does not tell
 

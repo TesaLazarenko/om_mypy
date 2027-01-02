@@ -5,10 +5,10 @@
 
 use om_struct::{
     Argument, DefinitionRef, FieldFacts, Lookup, MemberContent, MemberDefinitionRef, MethodFacts,
-    ModelKind, ModelName, ModelRef, Value, View,
+    ModelKind, ModelName, ModelRef, Value, Version, View,
 };
 use pyo3::prelude::*;
-use ruff_python_ast::{Expr, Stmt};
+use ruff_python_ast::{Expr, ExprCall, Stmt};
 use ruff_python_parser::{parse_expression, parse_module};
 
 use crate::core::{Core, GROUPS};
@@ -283,8 +283,9 @@ impl Check<'_> {
     fn attribute(&mut self, member: &MemberDefinitionRef<'_>) {
         let name = member.name();
         let text = member.extent().and_then(|extent| extent.text().ok());
-        for definition in text.as_deref().map_or_default(definitions) {
-            for column in sql::columns(&definition) {
+        if let Some(rules) = text.as_deref().and_then(sql_rules) {
+            self.declared(member, &rules);
+            for column in rules.definitions().iter().flat_map(|one| sql::columns(one)) {
                 self.column(member, &column);
             }
         }
@@ -311,6 +312,25 @@ impl Check<'_> {
                 self.path(member, "odoo-field", &value);
             }
         }
+    }
+
+    /// Checks that Odoo takes constraints and indexes that are declared in this way.
+    fn declared(&mut self, member: &MemberDefinitionRef<'_>, rules: &SqlRules) {
+        let name = member.name();
+        if self.view.snapshot().version() < Version::V19 {
+            return;
+        }
+        let message = match rules {
+            SqlRules::Object { class, .. } if !name.starts_with('_') => format!(
+                "Odoo cannot load the class: the name \"{name}\" of models.{class} must start with \
+                 \"_\""
+            ),
+            SqlRules::List(_) => {
+                format!("Odoo ignores \"{name}\" since 19.0: use models.Constraint")
+            }
+            SqlRules::Object { .. } => return,
+        };
+        self.add(member, "odoo-field", name, message);
     }
 
     /// Checks a column that a constraint or an index names.
@@ -353,35 +373,56 @@ impl Check<'_> {
     }
 }
 
-/// The texts in SQL that a statement of a class gives to the database:
-/// `_sql_constraints = [(name, definition, message)]`, `_code = models.Constraint(definition)`.
-fn definitions(statement: &str) -> Vec<String> {
-    const CLASSES: [&str; 3] = ["Constraint", "Index", "UniqueIndex"];
-    if !statement.contains("_sql_constraints") && !CLASSES.iter().any(|one| statement.contains(one))
-    {
-        return Vec::new();
+/// What a statement of a class gives to the database, with the texts in SQL.
+enum SqlRules {
+    /// `_sql_constraints = [(name, definition, message)]`
+    List(Vec<String>),
+    /// `_code = models.Constraint(definition)`
+    Object {
+        class: String,
+        definition: Option<String>,
+    },
+}
+
+impl SqlRules {
+    fn definitions(&self) -> &[String] {
+        match self {
+            Self::List(definitions) => definitions,
+            Self::Object { definition, .. } => definition.as_slice(),
+        }
     }
-    let Ok(module) = parse_module(statement.trim_start()) else {
-        return Vec::new();
-    };
-    let Some(Stmt::Assign(assign)) = module.syntax().body.first() else {
-        return Vec::new();
-    };
+}
+
+fn sql_rules(statement: &str) -> Option<SqlRules> {
+    const LIST: &str = "_sql_constraints";
+    const CLASSES: [&str; 3] = ["Constraint", "Index", "UniqueIndex"];
+    if !statement.contains(LIST) && !CLASSES.iter().any(|one| statement.contains(one)) {
+        return None;
+    }
+    let module = parse_module(statement.trim_start()).ok()?;
+    let assign = module.syntax().body.first()?.as_assign_stmt()?;
+    if let Expr::Call(ExprCall {
+        func, arguments, ..
+    }) = &*assign.value
+    {
+        let class = func.as_attribute_expr()?.attr.as_str();
+        return CLASSES.contains(&class).then(|| SqlRules::Object {
+            class: class.to_owned(),
+            definition: arguments.args.first().and_then(text),
+        });
+    }
+    let is_list = |target: &Expr| target.as_name_expr().is_some_and(|name| name.id == LIST);
+    if !assign.targets.iter().any(is_list) {
+        return None;
+    }
     let items = match &*assign.value {
         Expr::List(list) => &list.elts[..],
         Expr::Tuple(tuple) => &tuple.elts[..],
-        Expr::Call(call) => {
-            let is_known = match &*call.func {
-                Expr::Attribute(class) => CLASSES.contains(&class.attr.as_str()),
-                _ => false,
-            };
-            let first = call.arguments.args.first().filter(|_| is_known);
-            return first.and_then(text).into_iter().collect();
-        }
         _ => &[],
     };
     let rows = items.iter().filter_map(Expr::as_tuple_expr);
-    rows.filter_map(|row| text(row.elts.get(1)?)).collect()
+    let definitions = rows.filter_map(|row| text(row.elts.get(1)?));
+    Some(SqlRules::List(definitions.collect()))
 }
 
 fn text(expression: &Expr) -> Option<String> {

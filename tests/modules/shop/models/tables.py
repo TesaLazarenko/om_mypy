@@ -12,6 +12,7 @@ class Tables(models.Model):
     size = fields.Integer()
     total = fields.Integer(compute="_compute_total")
 
+    # 19 20 ! Odoo ignores "_sql_constraints" since 19.0: use models.Constraint  [odoo-field]
     _sql_constraints = [
         ("code_size", "UNIQUE(code, size, create_uid)", "One of each"),
         ("size", "CHECK(size > 0 OR (code != 'a cod' AND char_length(code) = 2))", "Positive"),
@@ -26,6 +27,13 @@ class Tables(models.Model):
     # ! Odoo model "shop.tables" has no field "sise"; did you mean "size"?  [odoo-field]
     # 17 18 ! Module has no attribute "Index"  [attr-defined]
     _wrong = models.Index("(code, sise DESC) WHERE code IS NOT NULL")
+
+    # 17 18 ! Module has no attribute "Constraint"  [attr-defined]
+    # 19 20 ! Odoo cannot load the class: the name "code_unique" of models.Constraint must start with "_"  [odoo-field]
+    code_unique = models.Constraint("UNIQUE(code)", "One of each")
+    # 17 18 ! Module has no attribute "UniqueIndex"  [attr-defined]
+    # 19 20 ! Odoo cannot load the class: the name "by_size" of models.UniqueIndex must start with "_"  [odoo-field]
+    by_size = models.UniqueIndex(lambda registry: "(size)")
 
     def _compute_total(self):
         for table in self:
