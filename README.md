@@ -169,6 +169,18 @@ om-mypy --stubs typings sale_note
 Після нових моделей чи полів запустіть команду ще раз. У теці лежать посилання на Odoo й модулі, тому не додавайте її в
 git. Не додавайте її і в `mypy_path`: плагіну вона не потрібна.
 
+### AI-агенти
+
+Є готовий [скіл](skills/om-mypy/SKILL.md): він каже агенту перевіряти модуль командою `om-mypy` після кожної зміни й
+пояснює, як читати повідомлення. Для Claude Code його встановлює ця команда:
+
+```bash
+curl -fL --create-dirs -o ~/.claude/skills/om-mypy/SKILL.md https://raw.githubusercontent.com/TesaLazarenko/om_mypy/main/skills/om-mypy/SKILL.md
+```
+
+Щоб дати скіл усій команді, покладіть файл у `.claude/skills/om-mypy/` свого проєкту. Сам плагін скіл не встановлює:
+спершу зробіть кроки зі [швидкого початку](#швидкий-початок).
+
 ### Власні налаштування mypy
 
 Без них `om-mypy` вмикає `check_untyped_defs`, `ignore_missing_imports` та `allow_redefinition`. Якщо в проєкті є

@@ -171,6 +171,18 @@ of modules all modules in `addons` count. Say where the directory is:
 Run the command again after you add models or fields. The directory has links to Odoo and to the modules, so keep it out
 of git. Do not add it to `mypy_path`: the plugin does not need it.
 
+### AI agents
+
+There is a ready [skill](skills/om-mypy/SKILL.md): it tells the agent to check the module with `om-mypy` after every change
+and explains how to read the messages. This command installs it for Claude Code:
+
+```bash
+curl -fL --create-dirs -o ~/.claude/skills/om-mypy/SKILL.md https://raw.githubusercontent.com/TesaLazarenko/om_mypy/main/skills/om-mypy/SKILL.md
+```
+
+To give the skill to the whole team, put the file into `.claude/skills/om-mypy/` of your project. The skill does not
+install the plugin itself: take the steps of the [quick start](#quick-start) first.
+
 ### Your own settings of mypy
 
 Without them `om-mypy` switches on `check_untyped_defs`, `ignore_missing_imports` and `allow_redefinition`. If the project
